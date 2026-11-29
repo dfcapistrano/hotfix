@@ -2,7 +2,7 @@
 // cliente devolve só o log de teclas. O placar é o que o servidor calcular ao
 // refazer a partida: o cliente nunca informa a própria pontuação.
 
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { currentUser } from './auth.js';
 import { HttpError, json, readJson } from './util.js';
@@ -11,6 +11,10 @@ import { dayKey, msToReset, simMode } from '../src/daily.js';
 
 const STATUS = { human: 'accepted', suspect: 'review', bot: 'rejected' };
 const MODES = ['campaign', 'endless', 'daily'];
+// Logs curtos podem coincidir sem cópia (quem não digita nada manda o mesmo
+// log vazio); a partir daqui, duas pessoas baterem tecla por tecla no mesmo
+// tick só acontece copiando.
+const TWIN_MIN_KEYS = 20;
 
 const dailySeed = (day) => db.dailySeed(day, randomInt(0, 2 ** 32));
 
@@ -47,9 +51,18 @@ export async function submitRun(req, res, id) {
     return json(res, 200, { status: 'rejected', reason: verdict.error });
   }
 
-  const status = STATUS[verdict.verdict];
+  let status = STATUS[verdict.verdict];
   const flags = { hard: verdict.hard, soft: verdict.soft, metrics: verdict.metrics };
-  if (!db.finishRun(id, status, verdict.summary, flags, JSON.stringify(body.log))) throw new HttpError(409, 'partida já encerrada');
+  const log = JSON.stringify(body.log);
+  const logHash = createHash('sha256').update(log).digest('hex');
+  // No desafio a seed é a mesma para todos, então o log de um jogador serve
+  // na conta de outro. Log repetido não é recusado na hora: vai para revisão.
+  const twin = run.day && body.log.length >= TWIN_MIN_KEYS ? db.twin(run.day, logHash, user.id) : null;
+  if (twin) {
+    flags.soft = [...flags.soft, `log idêntico ao de @${twin}`];
+    if (status === 'accepted') status = 'review';
+  }
+  if (!db.finishRun(id, status, verdict.summary, flags, log, logHash)) throw new HttpError(409, 'partida já encerrada');
   json(res, 200, {
     status,
     score: verdict.summary.score,

@@ -35,10 +35,15 @@ sql.exec(`
     seed INTEGER NOT NULL
   );
 `);
-// Bancos criados antes do desafio do dia não têm a coluna runs.day
-// ('AAAA-MM-DD' nas partidas do desafio, NULL nas outras).
-if (!sql.prepare('PRAGMA table_info(runs)').all().some((c) => c.name === 'day')) sql.exec('ALTER TABLE runs ADD COLUMN day TEXT');
-sql.exec('CREATE INDEX IF NOT EXISTS runs_day ON runs (day, status, score DESC)');
+// Bancos criados antes do desafio do dia não têm estas colunas de runs:
+//   day      - 'AAAA-MM-DD' nas partidas do desafio, NULL nas outras
+//   log_hash - SHA-256 do log, para achar a mesma partida enviada por duas contas
+const columns = sql.prepare('PRAGMA table_info(runs)').all().map((c) => c.name);
+for (const name of ['day', 'log_hash']) if (!columns.includes(name)) sql.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
+sql.exec(`
+  CREATE INDEX IF NOT EXISTS runs_day ON runs (day, status, score DESC);
+  CREATE INDEX IF NOT EXISTS runs_twin ON runs (day, log_hash);
+`);
 
 const q = {
   userById: sql.prepare('SELECT id, handle, name FROM users WHERE id = ?'),
@@ -53,8 +58,13 @@ const q = {
   dailySeed: sql.prepare('SELECT seed FROM daily WHERE day = ?'),
   run: sql.prepare('SELECT * FROM runs WHERE id = ?'),
   finish: sql.prepare(`
-    UPDATE runs SET status = ?, score = ?, wpm = ?, accuracy = ?, stage = ?, won = ?, ticks = ?, flags = ?, log = ?, submitted_at = ?
+    UPDATE runs SET status = ?, score = ?, wpm = ?, accuracy = ?, stage = ?, won = ?, ticks = ?, flags = ?, log = ?, log_hash = ?, submitted_at = ?
     WHERE id = ? AND status = 'issued'`),
+  // outro jogador que já enviou exatamente este log no mesmo dia
+  twin: sql.prepare(`
+    SELECT u.handle FROM runs r JOIN users u ON u.id = r.user_id
+    WHERE r.day = ? AND r.log_hash = ? AND r.user_id != ? AND r.status IN ('accepted', 'review')
+    ORDER BY r.submitted_at ASC LIMIT 1`),
   setStatus: sql.prepare('UPDATE runs SET status = ? WHERE id = ?'),
   // Melhor partida aceita de cada jogador. O dia é NULL fora do desafio, e
   // "day IS ?" compara certo nos dois casos.
@@ -90,10 +100,12 @@ export const db = {
   },
   run: (id) => q.run.get(id) || null,
   // Devolve false se a partida já tinha sido fechada (envio repetido).
-  finishRun(id, status, s, flags, log) {
-    const r = q.finish.run(status, s?.score ?? null, s?.wpm ?? null, s?.accuracy ?? null, s?.stageName ?? null, s ? Number(s.won) : null, s?.ticks ?? null, JSON.stringify(flags), log, Date.now(), id);
+  finishRun(id, status, s, flags, log, logHash = null) {
+    const r = q.finish.run(status, s?.score ?? null, s?.wpm ?? null, s?.accuracy ?? null, s?.stageName ?? null, s ? Number(s.won) : null, s?.ticks ?? null, JSON.stringify(flags), log, logHash, Date.now(), id);
     return r.changes === 1;
   },
+  // @ de outro jogador com o mesmo log no mesmo dia do desafio, ou null.
+  twin: (day, logHash, userId) => q.twin.get(day, logHash, userId)?.handle || null,
   setStatus: (id, status) => q.setStatus.run(status, id).changes === 1,
   top: (mode, day = null, limit = 50) => q.top.all(mode, day, limit),
   // { position, score } da melhor partida do jogador, ou null se não tem.
