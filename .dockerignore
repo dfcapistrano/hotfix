@@ -1,0 +1,7 @@
+.env
+.env.example
+.claude
+.git
+data
+deploy
+node_modules

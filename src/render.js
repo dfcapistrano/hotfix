@@ -1,0 +1,435 @@
+// Desenho no canvas. O texto dos inimigos só existe aqui, como pixels:
+// não há nó de DOM com as palavras para um script raspar.
+
+import { FIELD, laneY, gradeFor, TICK_RATE } from './sim.js';
+import { STAGES } from './content.js';
+
+const W = FIELD.w;
+const H = FIELD.h;
+const CW = FIELD.charW;
+const C = { ink: '#151433', deep: '#0e0d26', slate: '#1f1e47', line: '#3a3985', paper: '#efe9d8', dim: '#9b97c4', amber: '#ffb627', alert: '#ff4d3d', mint: '#6ef0c2' };
+const MONO = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+const DISPLAY = '"Jersey 10", "JetBrains Mono", ui-monospace, monospace';
+const LANG = Object.fromEntries(STAGES.map((s) => [s.id, s]));
+
+const BUG = [
+  ['..X...X..', '...X.X...', '..XXXXX..', 'X.XXXXX.X', '.XXXXXXX.', 'X.XXXXX.X', '.XXXXXXX.', 'X..XXX..X'],
+  ['..X...X..', '...X.X...', '..XXXXX..', '.XXXXXXX.', 'X.XXXXX.X', '.XXXXXXX.', 'X.XXXXX.X', '.X.XXX.X.'],
+];
+const SKULL = ['.XXXXXXX.', 'XXXXXXXXX', 'X..XXX..X', 'X..XXX..X', 'XXXX.XXXX', '.XXXXXXX.', '.X.X.X.X.', '.X.X.X.X.'];
+
+const COMBO_TEXT = {
+  S: 'kill -9 em tudo que estava na tela',
+  A: '8 caracteres arrancados de cada bug',
+  B: '4 caracteres arrancados de cada bug',
+  C: 'devagar demais para o combo',
+};
+
+export function createRenderer(canvas) {
+  const ctx = canvas.getContext('2d');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let dpr = 1;
+  let scale = 1;
+  let ox = 0;
+  let oy = 0;
+  let fx;
+
+  const resetFx = () => {
+    fx = { beams: [], parts: [], floats: [], rings: [], banner: null, toast: null, shakeAt: -1e9, missAt: -1e9, hurtAt: -1e9 };
+  };
+  resetFx();
+
+  const resize = () => {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth || 1;
+    const h = canvas.clientHeight || 1;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    scale = Math.min(w / W, h / H);
+    ox = (w - W * scale) / 2;
+    oy = (h - H * scale) / 2;
+  };
+  new ResizeObserver(resize).observe(canvas);
+  resize();
+
+  for (const f of [`600 21px ${MONO}`, `400 64px ${DISPLAY}`]) document.fonts?.load(f);
+
+  // ---------- eventos da simulação viram efeitos ----------
+
+  function consume(events, now) {
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'hit':
+          fx.beams.push({ x: ev.x, y: ev.y, t: now });
+          break;
+        case 'miss':
+          fx.missAt = now;
+          break;
+        case 'kill':
+          for (let i = 0; i < ev.text.length; i++) {
+            if (ev.text[i] === ' ') continue;
+            fx.parts.push({ ch: ev.text[i], x: ev.x + 14 + i * CW, y: ev.y, vx: 40 + Math.random() * 220, vy: -160 + Math.random() * 240, t: now, color: LANG[ev.lang]?.color || C.paper });
+          }
+          fx.floats.push({ text: `+${ev.gain}`, x: ev.x + 20, y: ev.y - 26, t: now, color: C.amber });
+          break;
+        case 'blast':
+          if (ev.strip > 0) fx.rings.push({ x: ev.x, y: ev.y, t: now });
+          fx.banner = { title: `combo ${ev.grade}`, sub: COMBO_TEXT[ev.grade], color: ev.strip > 0 ? C.mint : C.dim, t: now, dur: 1500, size: 96 };
+          break;
+        case 'breach':
+          fx.shakeAt = now;
+          fx.hurtAt = now;
+          fx.floats.push({ text: 'bug em produção', x: FIELD.baseX + 12, y: ev.y - 26, t: now, color: C.alert });
+          break;
+        case 'trapTyped':
+          fx.shakeAt = now;
+          fx.hurtAt = now;
+          fx.banner = { title: 'você rodou isso em prod', sub: ev.text, color: C.alert, t: now, dur: 1800, size: 72 };
+          break;
+        case 'trapPassed':
+          fx.floats.push({ text: 'armadilha ignorada', x: FIELD.baseX + 12, y: ev.y - 26, t: now, color: C.mint });
+          break;
+        case 'trapIntro':
+          fx.toast = { text: 'Comando em vermelho com caveira é armadilha: não digite, deixe passar.', t: now, dur: 6500, color: C.alert };
+          break;
+        case 'unlock':
+          fx.toast = { text: `Agora também aparece ${ev.name}.`, t: now, dur: 3500, color: C.mint };
+          break;
+        case 'stage':
+          fx.banner =
+            ev.mode === 'campaign'
+              ? { title: STAGES[ev.index].name, sub: `fase ${ev.index + 1} de ${STAGES.length}`, color: STAGES[ev.index].color, t: now, dur: 2300, size: 150 }
+              : { title: 'Modo infinito', sub: 'todas as linguagens, cada vez mais rápido', color: C.amber, t: now, dur: 2300, size: 120 };
+          break;
+        case 'gameover':
+          fx.banner = { title: 'a prod caiu', sub: '', color: C.alert, t: now, dur: 4000, size: 150 };
+          break;
+        case 'victory':
+          fx.banner = { title: 'prod salva', sub: 'você zerou a campanha', color: C.mint, t: now, dur: 4000, size: 150 };
+          break;
+      }
+    }
+  }
+
+  // ---------- peças ----------
+
+  function sprite(rows, x, y, px, color) {
+    ctx.fillStyle = color;
+    for (let r = 0; r < rows.length; r++) for (let c = 0; c < rows[r].length; c++) if (rows[r][c] === 'X') ctx.fillRect(x + c * px, y + r * px, px, px);
+  }
+
+  function drawField(now) {
+    ctx.strokeStyle = C.line;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 13]);
+    ctx.lineDashOffset = reduceMotion ? 0 : (now / 40) % 16;
+    ctx.beginPath();
+    for (let i = 0; i < FIELD.lanes; i++) {
+      ctx.moveTo(FIELD.baseX, laneY(i) + 0.5);
+      ctx.lineTo(W + 4000, laneY(i) + 0.5);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBase(sim, now) {
+    const hurt = now - fx.hurtAt < 320;
+    const up = Math.ceil((sim.integrity / 100) * FIELD.lanes);
+    for (let i = 0; i < FIELD.lanes; i++) {
+      const y = laneY(i);
+      const alive = i < up;
+      ctx.fillStyle = alive ? C.slate : C.deep;
+      ctx.fillRect(40, y - 21, 112, 42);
+      ctx.strokeStyle = hurt ? C.alert : C.line;
+      ctx.lineWidth = hurt ? 2 : 1;
+      ctx.strokeRect(40.5, y - 20.5, 111, 41);
+      const blink = alive && Math.floor(now / 380 + i * 1.7) % 5 !== 0;
+      ctx.fillStyle = alive ? (blink ? C.amber : '#7a5a1c') : C.alert;
+      ctx.fillRect(52, y - 4, 8, 8);
+      ctx.fillStyle = alive ? C.line : '#2a1730';
+      for (let v = 0; v < 4; v++) ctx.fillRect(74 + v * 18, y - 8, 10, 16);
+    }
+    ctx.fillStyle = hurt ? C.alert : C.amber;
+    ctx.fillRect(FIELD.baseX - 6, laneY(0) - 28, 3, laneY(FIELD.lanes - 1) - laneY(0) + 56);
+
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
+    ctx.font = `400 28px ${DISPLAY}`;
+    ctx.fillStyle = C.dim;
+    ctx.fillText('prod', 40, 610);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = sim.integrity > 35 ? C.paper : C.alert;
+    ctx.fillText(`${Math.round(sim.integrity)}%`, 152, 610);
+  }
+
+  function drawEnemy(e, sim, now) {
+    const y = laneY(e.lane);
+    const len = e.text.length;
+    const trap = e.kind === 'trap';
+    const snippet = e.kind === 'snippet';
+    const target = e.id === sim.targetId;
+    const color = trap ? C.alert : LANG[e.lang]?.color || C.paper;
+    const h = snippet ? 44 : 36;
+    const fw = len * CW + 28;
+    const top = y - h / 2;
+
+    ctx.fillStyle = trap ? '#3a1226' : C.slate;
+    ctx.fillRect(e.x, top, fw, h);
+    ctx.fillStyle = color;
+    ctx.fillRect(e.x, top, 4, h);
+    ctx.lineWidth = target ? 2.5 : trap ? 1.5 : 1;
+    ctx.strokeStyle = target ? (trap ? C.alert : C.amber) : trap ? C.alert : C.line;
+    if (trap) {
+      ctx.setLineDash([9, 6]);
+      ctx.lineDashOffset = reduceMotion ? 0 : -(now / 50) % 15;
+    }
+    ctx.strokeRect(e.x + 0.5, top + 0.5, fw - 1, h - 1);
+    ctx.setLineDash([]);
+
+    ctx.font = `600 21px ${MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < len; i++) {
+      const cx = e.x + 14 + i * CW + CW / 2;
+      const ch = e.text[i];
+      const next = target && i === e.progress;
+      if (next) {
+        ctx.fillStyle = trap ? C.alert : C.amber;
+        ctx.fillRect(cx - CW / 2, y - 13, CW, 26);
+        ctx.fillStyle = C.ink;
+      } else if (i < e.progress) {
+        ctx.fillStyle = 'rgba(239,233,216,0.2)';
+      } else {
+        ctx.fillStyle = trap ? '#ffa79d' : C.paper;
+      }
+      if (ch === ' ') {
+        if (i >= e.progress && !next) {
+          ctx.fillStyle = 'rgba(155,151,196,0.55)';
+          ctx.fillRect(cx - 1.5, y - 1.5, 3, 3);
+        }
+        continue;
+      }
+      ctx.fillText(ch, cx, y + 1);
+    }
+
+    const frame = reduceMotion ? 0 : Math.floor(now / 170 + e.id) % 2;
+    if (trap) sprite(SKULL, e.x + fw + 8, y - 12, 3, C.alert);
+    else sprite(BUG[frame], e.x + fw + 8, y - 12, 3, color);
+
+    if (trap || snippet) {
+      ctx.font = `400 12px ${MONO}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      if (trap) {
+        ctx.fillStyle = C.alert;
+        ctx.fillText('armadilha: não digite', e.x, top - 6);
+      } else {
+        ctx.fillStyle = C.mint;
+        const typed = e.progress - e.lockProgress;
+        const live = target && typed >= 10 ? `ritmo de combo ${gradeFor(typed, sim.tick - e.lockTick).grade}` : 'função: digite rápido para o combo';
+        ctx.fillText(live, e.x, top - 6);
+      }
+    }
+  }
+
+  function drawFx(now) {
+    ctx.lineWidth = 2;
+    fx.beams = fx.beams.filter((b) => now - b.t < 130);
+    for (const b of fx.beams) {
+      const k = 1 - (now - b.t) / 130;
+      ctx.globalAlpha = k;
+      ctx.strokeStyle = C.amber;
+      ctx.beginPath();
+      ctx.moveTo(FIELD.baseX - 4, b.y + 16);
+      ctx.lineTo(b.x, b.y + 16);
+      ctx.stroke();
+      ctx.fillStyle = C.paper;
+      ctx.fillRect(b.x - 3, b.y + 13, 6, 6);
+    }
+    ctx.globalAlpha = 1;
+
+    fx.rings = fx.rings.filter((r) => now - r.t < 520);
+    for (const r of fx.rings) {
+      const k = (now - r.t) / 520;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = C.mint;
+      ctx.lineWidth = 6 * (1 - k) + 1;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 30 + k * 900, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    fx.parts = fx.parts.filter((p) => now - p.t < 620);
+    ctx.font = `600 21px ${MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const p of fx.parts) {
+      const s = (now - p.t) / 1000;
+      ctx.globalAlpha = 1 - s / 0.62;
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.ch, p.x + p.vx * s, p.y + p.vy * s + 420 * s * s);
+    }
+    ctx.globalAlpha = 1;
+
+    fx.floats = fx.floats.filter((f) => now - f.t < 900);
+    ctx.font = `600 15px ${MONO}`;
+    ctx.textAlign = 'left';
+    for (const f of fx.floats) {
+      const k = (now - f.t) / 900;
+      ctx.globalAlpha = 1 - k * k;
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y - k * 22);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHud(sim) {
+    ctx.textBaseline = 'alphabetic';
+    // esquerda: fase
+    ctx.textAlign = 'left';
+    ctx.font = `400 48px ${DISPLAY}`;
+    const campaign = sim.mode === 'campaign';
+    ctx.fillStyle = campaign ? sim.stage.color : C.amber;
+    ctx.fillText(campaign ? sim.stage.name : 'Infinito', 40, 52);
+    ctx.font = `400 13px ${MONO}`;
+    ctx.fillStyle = C.dim;
+    const secs = Math.floor(sim.activeTicks / TICK_RATE);
+    ctx.fillText(campaign ? `fase ${sim.stageIndex + 1} de ${STAGES.length}` : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} de sobrevivência`, 40, 74);
+    if (campaign) {
+      ctx.fillStyle = C.slate;
+      ctx.fillRect(40, 84, 220, 5);
+      ctx.fillStyle = sim.stage.color;
+      ctx.fillRect(40, 84, 220 * sim.progress, 5);
+    }
+    // centro: placar
+    ctx.textAlign = 'center';
+    ctx.font = `400 68px ${DISPLAY}`;
+    ctx.fillStyle = C.paper;
+    ctx.fillText(sim.score.toLocaleString('pt-BR'), W / 2, 58);
+    ctx.font = `600 14px ${MONO}`;
+    ctx.fillStyle = sim.mult > 1 ? C.amber : C.dim;
+    ctx.fillText(`×${sim.mult}   sequência ${sim.streak}`, W / 2, 82);
+    // direita: ritmo
+    ctx.textAlign = 'right';
+    ctx.font = `400 48px ${DISPLAY}`;
+    ctx.fillStyle = C.paper;
+    ctx.fillText(`${Math.round(sim.wpm)} WPM`, W - 40, 52);
+    ctx.font = `400 13px ${MONO}`;
+    ctx.fillStyle = C.dim;
+    ctx.fillText(`${Math.round(sim.accuracy * 100)}% de precisão`, W - 40, 74);
+  }
+
+  function drawPrompt(sim, now) {
+    const t = sim.target;
+    const missed = now - fx.missAt < 160;
+    ctx.fillStyle = C.deep;
+    ctx.fillRect(40, 632, W - 80, 56);
+    ctx.lineWidth = missed ? 3 : 1;
+    ctx.strokeStyle = missed ? C.alert : t ? (t.kind === 'trap' ? C.alert : C.amber) : C.line;
+    ctx.strokeRect(40.5, 632.5, W - 81, 55);
+
+    const cw = 14.4;
+    let x = 60;
+    ctx.font = `600 24px ${MONO}`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = C.dim;
+    ctx.fillText('prod $', x, 661);
+    x += cw * 7;
+    const blink = Math.floor(now / 420) % 2 === 0;
+    ctx.textAlign = 'center';
+    if (t) {
+      for (let i = 0; i < t.text.length; i++) {
+        const cx = x + i * cw + cw / 2;
+        if (i === t.progress) {
+          ctx.fillStyle = t.kind === 'trap' ? C.alert : C.amber;
+          ctx.fillRect(cx - cw / 2, 646, cw, 30);
+          ctx.fillStyle = C.ink;
+        } else {
+          ctx.fillStyle = i < t.progress ? (t.kind === 'trap' ? C.alert : C.amber) : 'rgba(239,233,216,0.5)';
+        }
+        if (t.text[i] !== ' ') ctx.fillText(t.text[i], cx, 662);
+      }
+    } else if (blink) {
+      ctx.fillStyle = C.amber;
+      ctx.fillRect(x, 646, cw, 30);
+    }
+    ctx.font = `400 13px ${MONO}`;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = t?.kind === 'trap' ? C.alert : C.dim;
+    const hint = !t ? 'digite o primeiro caractere de um bug para mirar' : t.kind === 'trap' ? 'isto é uma armadilha: esc solta' : 'esc solta o alvo';
+    ctx.fillText(hint, W - 60, 661);
+  }
+
+  function drawBanner(now) {
+    const b = fx.banner;
+    if (b) {
+      const k = (now - b.t) / b.dur;
+      if (k >= 1) fx.banner = null;
+      else {
+        ctx.globalAlpha = Math.min(1, k * 8, (1 - k) * 4);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.font = `400 ${b.size}px ${DISPLAY}`;
+        ctx.fillStyle = C.deep;
+        ctx.fillText(b.title, W / 2 + 6, 346);
+        ctx.fillStyle = b.color;
+        ctx.fillText(b.title, W / 2, 340);
+        if (b.sub) {
+          ctx.font = `600 20px ${MONO}`;
+          ctx.fillStyle = C.paper;
+          ctx.fillText(b.sub, W / 2, 384);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+    const t = fx.toast;
+    if (t) {
+      const k = (now - t.t) / t.dur;
+      if (k >= 1) fx.toast = null;
+      else {
+        ctx.globalAlpha = Math.min(1, k * 12, (1 - k) * 6);
+        ctx.font = `600 15px ${MONO}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const w = ctx.measureText(t.text).width + 36;
+        ctx.fillStyle = C.deep;
+        ctx.fillRect(W / 2 - w / 2 + 60, 594, w, 30);
+        ctx.strokeStyle = t.color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(W / 2 - w / 2 + 60.5, 594.5, w - 1, 29);
+        ctx.fillStyle = C.paper;
+        ctx.fillText(t.text, W / 2 + 60, 610);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  function draw(sim, now, { attract = false } = {}) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = C.ink;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    let sx = 0;
+    let sy = 0;
+    if (!reduceMotion && !attract && now - fx.shakeAt < 300) {
+      const k = 1 - (now - fx.shakeAt) / 300;
+      sx = (Math.random() - 0.5) * 16 * k;
+      sy = (Math.random() - 0.5) * 16 * k;
+    }
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, (ox + sx * scale) * dpr, (oy + sy * scale) * dpr);
+    drawField(now);
+    drawBase(sim, now);
+    for (const e of sim.enemies) if (e.alive) drawEnemy(e, sim, now);
+    drawFx(now);
+    if (!attract) {
+      drawHud(sim);
+      drawPrompt(sim, now);
+      drawBanner(now);
+    }
+  }
+
+  return { draw, consume, resetFx };
+}

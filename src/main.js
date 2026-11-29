@@ -1,0 +1,364 @@
+import { Sim, RELEASE, TICK_RATE } from './sim.js';
+import { STAGES } from './content.js';
+import { createRenderer } from './render.js';
+import { createInput } from './input.js';
+import { createAntiCheat, mountDecoys } from './anticheat.js';
+import { judgeRun } from './logcheck.js';
+import { createAudio } from './audio.js';
+import { store } from './storage.js';
+import { api } from './api.js';
+import { CONFIG } from './config.js';
+
+const $ = (id) => document.getElementById(id);
+const STEP = 1 / TICK_RATE;
+const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito' };
+const SEVERITY = { human: 0, suspect: 1, bot: 2 };
+const VERDICT = {
+  human: { mark: '', text: 'Digitação verificada como humana.' },
+  suspect: { mark: 'em revisão', text: 'O ritmo das teclas fugiu do padrão humano nesta partida.' },
+  bot: { mark: 'automação', text: 'Automação detectada nesta partida.' },
+};
+
+const canvas = $('game');
+const kbd = $('kbd');
+const view = createRenderer(canvas);
+const audio = createAudio();
+audio.on = store.sound;
+
+let screen = 'menu'; // menu | rank | starting | playing | paused | ending | result
+let sim = null;
+let guard = null;
+let ticket = null; // { id, seed } quando a partida vale para o ranking global
+let mode = 'campaign';
+let acc = 0;
+let last = performance.now();
+let endAt = 0;
+let account = null; // resposta de /api/me; null = sem servidor
+const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
+let demo = newDemo();
+
+// ---------- partida de demonstração atrás do menu ----------
+
+// Um jogador automático mediano: deixa os bugs avançarem antes de atirar,
+// para a tela do menu mostrar o jogo acontecendo.
+function newDemo() {
+  const d = { sim: new Sim({ mode: 'endless', seed: randomSeed() }), wait: 0 };
+  for (let i = 0; i < TICK_RATE * 14; i++) stepDemo(d);
+  d.sim.events.length = 0;
+  return d;
+}
+function stepDemo(d) {
+  const s = d.sim;
+  if (--d.wait <= 0) {
+    d.wait = 13 + Math.floor(Math.random() * 8);
+    const t = s.target || s.enemies.filter((e) => e.kind !== 'trap' && e.x < 760).sort((a, b) => a.x - b.x)[0];
+    if (t) s.input(t.text[t.progress]);
+  }
+  s.step();
+}
+
+// ---------- conta ----------
+
+function paintAccount(message = '') {
+  const user = account?.user;
+  const canLogin = account && account.login !== 'off';
+  $('account-user').hidden = !user;
+  $('account-guest').hidden = !!user;
+  $('btn-login').hidden = !canLogin;
+  if (user) $('account-handle').textContent = `@${user.handle}`;
+  $('btn-login').textContent = account?.login === 'dev' ? 'Entrar (teste)' : 'Entrar com X';
+  $('account-note').textContent =
+    message || (user ? 'Suas partidas valem para o ranking global.' : canLogin ? 'Entre para disputar o ranking global. Sem login, a partida fica só neste navegador.' : '');
+}
+
+async function loadAccount() {
+  account = await api.me();
+  const failed = new URLSearchParams(location.search).get('login') === 'erro';
+  if (failed) history.replaceState(null, '', location.pathname);
+  paintAccount(failed ? 'O login pelo X falhou. Tente de novo.' : '');
+}
+
+$('btn-login').onclick = async () => {
+  if (account?.login === 'x') return api.loginWithX();
+  try {
+    await api.devLogin($('handle').value.trim().replace(/^@/, ''));
+    await loadAccount();
+  } catch (err) {
+    paintAccount(`Não deu para entrar: ${err.message}.`);
+  }
+};
+$('btn-logout').onclick = async () => {
+  await api.logout();
+  await loadAccount();
+};
+
+// ---------- telas ----------
+
+function show(name) {
+  for (const id of ['menu', 'rank', 'pause', 'result']) $(id).hidden = id !== name;
+}
+
+async function start(nextMode) {
+  if (screen === 'starting') return;
+  mode = nextMode;
+  screen = 'starting';
+  audio.unlock();
+  store.name = $('handle').value.trim();
+  // Logado: o servidor escolhe a seed e depois refaz a partida para validar.
+  ticket = account?.user ? await api.newRun(mode) : null;
+  sim = new Sim({ mode, seed: ticket ? ticket.seed : randomSeed() });
+  guard = createAntiCheat();
+  view.resetFx();
+  acc = 0;
+  show(null);
+  screen = 'playing';
+  input.reset();
+  input.focus();
+}
+
+function pause() {
+  if (screen !== 'playing') return;
+  screen = 'paused';
+  show('pause');
+  $('btn-resume').focus();
+}
+function resume() {
+  if (screen !== 'paused') return;
+  show(null);
+  screen = 'playing';
+  acc = 0;
+  input.reset();
+  input.focus();
+}
+function toMenu() {
+  screen = 'menu';
+  view.resetFx();
+  show('menu');
+  $('btn-campaign').focus();
+}
+
+async function submitGlobal(run, log, ticks, check) {
+  const note = $('result-global');
+  if (!account || account.login === 'off') return (note.textContent = '');
+  if (!account.user) return (note.textContent = 'Entre com o X no menu para disputar o ranking global.');
+  if (!run) return (note.textContent = 'Sem conexão com o servidor: esta partida não foi para o ranking global.');
+  note.textContent = 'Enviando para o ranking global…';
+  try {
+    const r = await api.submitRun(run.id, { log, ticks, client: { verdict: check.verdict } });
+    note.textContent =
+      r.status === 'accepted'
+        ? `Posição ${r.position} no ranking global.`
+        : r.status === 'review'
+          ? 'Partida em revisão: entra no ranking global depois de conferida.'
+          : `Partida recusada no ranking global${r.reason ? `: ${r.reason}` : ''}.`;
+  } catch (err) {
+    note.textContent = `O envio para o ranking global falhou: ${err.message}.`;
+  }
+}
+
+function finish() {
+  const r = sim.summary();
+  // Dois olhares: o que o navegador viu no teclado e a mesma análise do log
+  // que o servidor faz. Vale o pior dos dois.
+  const seen = guard.report();
+  const judged = judgeRun({ mode, seed: sim.seed, log: sim.log, ticks: sim.tick, elapsedMs: (sim.tick * 1000) / TICK_RATE });
+  const worse = judged.ok && SEVERITY[judged.verdict] > SEVERITY[seen.verdict];
+  const check = worse ? { ...judged, hard: [...seen.hard, ...judged.hard], soft: [...seen.soft, ...judged.soft], browser: seen.metrics } : seen;
+  const name = account?.user ? `@${account.user.handle}` : store.name || 'anônimo';
+  // Partida com automação confirmada não entra no ranking; suspeita entra marcada.
+  const banned = check.verdict === 'bot';
+  const pos = banned ? null : store.add(mode, { name, score: r.score, wpm: r.wpm, accuracy: r.accuracy, stage: r.stageName, won: r.won, verdict: check.verdict, date: Date.now() });
+
+  $('result-title').textContent = r.won ? 'Prod salva' : 'A prod caiu';
+  $('result-title').className = r.won ? 'won' : 'lost';
+  $('result-lede').textContent = r.won
+    ? 'Você zerou a campanha, de HTML até Rust.'
+    : mode === 'campaign'
+      ? `Você segurou até a fase ${r.stage} de ${STAGES.length}, ${r.stageName}.`
+      : `Você aguentou ${Math.floor(r.seconds / 60)} min ${r.seconds % 60} s no modo infinito.`;
+  $('result-score').textContent = r.score.toLocaleString('pt-BR');
+  $('result-wpm').textContent = r.wpm;
+  $('result-acc').textContent = `${r.accuracy}%`;
+  $('result-streak').textContent = r.maxStreak;
+  $('result-combos').textContent = r.grades.S + r.grades.A + r.grades.B;
+  $('result-rank').textContent = banned ? 'Partida não salva no ranking deste navegador.' : pos ? `Posição ${pos} no ranking deste navegador (${MODE_NAME[mode].toLowerCase()}).` : 'Ficou fora do ranking deste navegador.';
+  $('result-check').textContent = VERDICT[check.verdict].text;
+  $('result-check').dataset.verdict = check.verdict;
+  $('result-debug').hidden = !CONFIG.debug;
+  if (CONFIG.debug) $('result-debug').textContent = JSON.stringify(check, null, 1);
+  submitGlobal(ticket, sim.log, sim.tick, seen);
+
+  const url = CONFIG.siteUrl || location.origin + location.pathname;
+  const text = r.won
+    ? `Zerei o Hotfix, de HTML até Rust: ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM. Quem segura a prod melhor?`
+    : `Segurei a prod até ${r.stageName} no Hotfix: ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM com ${r.accuracy}% de precisão. Quem dura mais?`;
+  $('btn-share').href = `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
+
+  screen = 'result';
+  view.resetFx();
+  show('result');
+  // Quem morreu ainda está batendo nas teclas: o botão só aceita Enter depois.
+  const again = $('btn-again');
+  again.disabled = true;
+  setTimeout(() => {
+    again.disabled = false;
+    if (screen === 'result') again.focus();
+  }, 900);
+}
+
+function fillTable(body, rows, toCells) {
+  body.replaceChildren();
+  if (!rows.length) {
+    const td = body.insertRow().insertCell();
+    td.colSpan = 4;
+    td.className = 'empty';
+    td.textContent = 'Nenhuma partida ainda. Jogue uma para aparecer aqui.';
+    return;
+  }
+  rows.forEach((row, i) => {
+    const tr = body.insertRow();
+    tr.insertCell().textContent = i + 1;
+    const who = tr.insertCell();
+    const { name, mark } = toCells(row);
+    who.textContent = name;
+    if (mark) {
+      const tag = document.createElement('span');
+      tag.className = 'flag';
+      tag.textContent = mark;
+      who.append(' ', tag);
+    }
+    tr.insertCell().textContent = row.score.toLocaleString('pt-BR');
+    tr.insertCell().textContent = `${row.wpm} WPM, ${row.won ? 'zerou' : row.stage}`;
+  });
+}
+
+async function renderRank() {
+  const online = account && account.login !== 'off';
+  const boards = online ? await Promise.all(['campaign', 'endless'].map((m) => api.leaderboard(m))) : null;
+  const global = boards?.every(Boolean);
+  $('rank-lede').textContent = global
+    ? 'Ranking global: a melhor partida de cada jogador, refeita e conferida no servidor.'
+    : 'Partidas salvas neste navegador.';
+  ['campaign', 'endless'].forEach((m, i) => {
+    if (global) fillTable($(`rank-${m}`), boards[i].rows, (row) => ({ name: `@${row.handle}` }));
+    else fillTable($(`rank-${m}`), store.scores(m).slice(0, 10), (row) => ({ name: row.name, mark: VERDICT[row.verdict]?.mark }));
+  });
+}
+
+// ---------- entrada ----------
+
+const input = createInput(kbd, {
+  onText(text, t) {
+    if (screen !== 'playing') return;
+    guard.chars(text, t);
+    for (const ch of text) sim.input(ch);
+  },
+  onKeyDown: (e) => screen === 'playing' && guard.keydown(e),
+  onKeyUp: (e) => screen === 'playing' && guard.keyup(e),
+  onEscape() {
+    if (screen !== 'playing') return;
+    if (sim.target) sim.input(RELEASE);
+    else pause();
+  },
+  onRelease: () => screen === 'playing' && sim.input(RELEASE),
+  onPaste: () => screen === 'playing' && guard.paste(),
+  onUntrusted: () => screen === 'playing' && guard.untrusted(),
+  onBlur: () => pause(),
+});
+
+// Clicar no jogo não pode tirar o foco do teclado.
+$('app').addEventListener('mousedown', (e) => {
+  if (screen === 'playing') {
+    e.preventDefault();
+    input.focus();
+  }
+});
+document.addEventListener('visibilitychange', () => document.hidden && pause());
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (screen === 'paused') resume();
+  else if (screen === 'result' || screen === 'rank') toMenu();
+});
+
+$('btn-campaign').onclick = () => start('campaign');
+$('btn-endless').onclick = () => start('endless');
+$('btn-rank').onclick = async () => {
+  await renderRank();
+  screen = 'rank';
+  show('rank');
+  $('btn-rank-back').focus();
+};
+$('btn-rank-back').onclick = toMenu;
+$('btn-resume').onclick = resume;
+$('btn-restart').onclick = () => start(mode);
+$('btn-quit').onclick = toMenu;
+$('btn-again').onclick = () => start(mode);
+$('btn-menu').onclick = toMenu;
+$('handle').value = store.name;
+$('handle').onchange = () => (store.name = $('handle').value.trim());
+// O link só aparece depois de configurado em config.js.
+$('coffee').href = CONFIG.supportUrl;
+$('coffee').hidden = !CONFIG.supportUrl || CONFIG.supportUrl.includes('SEU_USUARIO');
+
+const soundBtn = $('btn-sound');
+const paintSound = () => (soundBtn.textContent = audio.on ? 'Som ligado' : 'Som desligado');
+soundBtn.onclick = () => {
+  audio.on = !audio.on;
+  store.sound = audio.on;
+  paintSound();
+};
+paintSound();
+paintAccount();
+loadAccount();
+mountDecoys($('lanes'));
+
+// ---------- laço principal ----------
+
+function playSounds(events) {
+  for (const ev of events) {
+    if (ev.type === 'hit') audio.hit(ev.streak);
+    else if (ev.type === 'miss') audio.miss();
+    else if (ev.type === 'kill' && !ev.blasted) audio.kill();
+    else if (ev.type === 'breach') audio.breach();
+    else if (ev.type === 'blast' && ev.strip > 0) audio.blast();
+    else if (ev.type === 'stageClear') audio.clear();
+    else if (ev.type === 'trapTyped') {
+      audio.trap();
+      guard.trapTyped();
+    } else if (ev.type === 'lock') guard.lock(ev.latencyMs);
+  }
+}
+
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (screen === 'playing' || screen === 'ending') {
+    acc += dt;
+    while (acc >= STEP) {
+      sim.step();
+      acc -= STEP;
+    }
+    const events = sim.events.splice(0);
+    playSounds(events);
+    view.consume(events, now);
+    view.draw(sim, now);
+    if (sim.done && screen === 'playing') {
+      screen = 'ending';
+      endAt = now + 1500;
+    }
+    if (screen === 'ending' && now >= endAt) finish();
+  } else if (screen === 'paused') {
+    view.draw(sim, now);
+  } else {
+    acc += dt;
+    while (acc >= STEP) {
+      stepDemo(demo);
+      acc -= STEP;
+    }
+    if (demo.sim.done || demo.sim.tick > TICK_RATE * 90) demo = newDemo();
+    view.consume(demo.sim.events.splice(0), now);
+    view.draw(demo.sim, now, { attract: true });
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

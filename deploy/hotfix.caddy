@@ -1,0 +1,13 @@
+# Hotfix. Contêiner em ~/apps/hotfix, porta 127.0.0.1:3040.
+# Cópia do que está em /etc/caddy/sites/hotfix.caddy na VPS.
+# O próprio app já envia Content-Security-Policy, nosniff e Referrer-Policy.
+hotfix.dxfx.dev {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3040
+}

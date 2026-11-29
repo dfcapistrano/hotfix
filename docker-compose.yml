@@ -1,0 +1,27 @@
+services:
+  hotfix:
+    build: .
+    restart: unless-stopped
+    # Segredos e endereço público ficam no .env do servidor, fora da imagem.
+    env_file: .env
+    ports:
+      # Só na máquina: quem atende a internet é o Caddy.
+      - "127.0.0.1:3040:3000"
+    volumes:
+      - dados:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/me').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  dados:
