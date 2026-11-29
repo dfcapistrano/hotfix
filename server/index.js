@@ -7,7 +7,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentUser, devLogin, finishLogin, loginMode, logout, startLogin } from './auth.js';
-import { issueRun, leaderboard, submitRun } from './runs.js';
+import { daily, issueRun, leaderboard, submitRun } from './runs.js';
 import { HttpError, PORT, PUBLIC_URL, json } from './util.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
@@ -69,6 +69,7 @@ async function route(req, res) {
   if (is('POST', '/api/auth/dev')) return devLogin(req, res);
   if (is('POST', '/api/auth/logout')) return logout(req, res);
   if (is('GET', '/api/leaderboard')) return leaderboard(req, res, url.searchParams);
+  if (is('GET', '/api/daily')) return daily(req, res);
   if (is('POST', '/api/runs')) return issueRun(req, res);
   const submit = req.method === 'POST' && path.match(/^\/api\/runs\/([0-9a-f-]{36})$/);
   if (submit) return submitRun(req, res, submit[1]);

@@ -56,6 +56,10 @@ export function createRenderer(canvas) {
 
   // ---------- eventos da simulação viram efeitos ----------
 
+  // '29/11' quando a partida em curso é o desafio do dia; null nas outras.
+  let daily = null;
+  const setDaily = (label) => (daily = label);
+
   function consume(events, now) {
     for (const ev of events) {
       switch (ev.type) {
@@ -99,7 +103,9 @@ export function createRenderer(canvas) {
           fx.banner =
             ev.mode === 'campaign'
               ? { title: STAGES[ev.index].name, sub: `fase ${ev.index + 1} de ${STAGES.length}`, color: STAGES[ev.index].color, t: now, dur: 2300, size: 150 }
-              : { title: 'Modo infinito', sub: 'todas as linguagens, cada vez mais rápido', color: C.amber, t: now, dur: 2300, size: 120 };
+              : daily
+                ? { title: 'Desafio do dia', sub: `${daily}: a mesma partida para todo mundo`, color: C.amber, t: now, dur: 2300, size: 120 }
+                : { title: 'Modo infinito', sub: 'todas as linguagens, cada vez mais rápido', color: C.amber, t: now, dur: 2300, size: 120 };
           break;
         case 'gameover':
           fx.banner = { title: 'a prod caiu', sub: '', color: C.alert, t: now, dur: 4000, size: 150 };
@@ -293,7 +299,7 @@ export function createRenderer(canvas) {
     ctx.font = `400 48px ${DISPLAY}`;
     const campaign = sim.mode === 'campaign';
     ctx.fillStyle = campaign ? sim.stage.color : C.amber;
-    ctx.fillText(campaign ? sim.stage.name : 'Infinito', 40, 52);
+    ctx.fillText(campaign ? sim.stage.name : daily ? `Desafio ${daily}` : 'Infinito', 40, 52);
     ctx.font = `400 13px ${MONO}`;
     ctx.fillStyle = C.dim;
     const secs = Math.floor(sim.activeTicks / TICK_RATE);
@@ -431,5 +437,5 @@ export function createRenderer(canvas) {
     }
   }
 
-  return { draw, consume, resetFx };
+  return { draw, consume, resetFx, setDaily };
 }

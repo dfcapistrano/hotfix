@@ -37,6 +37,8 @@ export const store = {
   add(mode, entry) {
     const data = load();
     data.scores ??= {};
+    // O ranking do desafio vale um dia: os dos dias anteriores saem.
+    if (mode.startsWith('daily:')) for (const key of Object.keys(data.scores)) if (key.startsWith('daily:') && key !== mode) delete data.scores[key];
     const list = [...(data.scores[mode] || []), entry].sort((a, b) => b.score - a.score);
     const pos = list.indexOf(entry);
     data.scores[mode] = list.slice(0, KEEP);

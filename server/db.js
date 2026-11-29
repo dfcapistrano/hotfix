@@ -29,7 +29,16 @@ sql.exec(`
   );
   CREATE INDEX IF NOT EXISTS runs_rank ON runs (mode, status, score DESC);
   CREATE INDEX IF NOT EXISTS runs_user ON runs (user_id, status);
+  -- seed do desafio de cada dia, sorteada no primeiro pedido do dia
+  CREATE TABLE IF NOT EXISTS daily (
+    day TEXT PRIMARY KEY,
+    seed INTEGER NOT NULL
+  );
 `);
+// Bancos criados antes do desafio do dia não têm a coluna runs.day
+// ('AAAA-MM-DD' nas partidas do desafio, NULL nas outras).
+if (!sql.prepare('PRAGMA table_info(runs)').all().some((c) => c.name === 'day')) sql.exec('ALTER TABLE runs ADD COLUMN day TEXT');
+sql.exec('CREATE INDEX IF NOT EXISTS runs_day ON runs (day, status, score DESC)');
 
 const q = {
   userById: sql.prepare('SELECT id, handle, name FROM users WHERE id = ?'),
@@ -39,26 +48,30 @@ const q = {
     RETURNING id, handle, name`),
   lastIssued: sql.prepare('SELECT MAX(issued_at) AS at FROM runs WHERE user_id = ?'),
   abandon: sql.prepare("UPDATE runs SET status = 'abandoned' WHERE user_id = ? AND status = 'issued'"),
-  issue: sql.prepare('INSERT INTO runs (id, user_id, mode, seed, issued_at) VALUES (?, ?, ?, ?, ?)'),
+  issue: sql.prepare('INSERT INTO runs (id, user_id, mode, seed, issued_at, day) VALUES (?, ?, ?, ?, ?, ?)'),
+  addDaily: sql.prepare('INSERT OR IGNORE INTO daily (day, seed) VALUES (?, ?)'),
+  dailySeed: sql.prepare('SELECT seed FROM daily WHERE day = ?'),
   run: sql.prepare('SELECT * FROM runs WHERE id = ?'),
   finish: sql.prepare(`
     UPDATE runs SET status = ?, score = ?, wpm = ?, accuracy = ?, stage = ?, won = ?, ticks = ?, flags = ?, log = ?, submitted_at = ?
     WHERE id = ? AND status = 'issued'`),
   setStatus: sql.prepare('UPDATE runs SET status = ? WHERE id = ?'),
-  // melhor partida aceita de cada jogador
+  // Melhor partida aceita de cada jogador. O dia é NULL fora do desafio, e
+  // "day IS ?" compara certo nos dois casos.
   top: sql.prepare(`
     SELECT u.handle, u.name, r.score, r.wpm, r.accuracy, r.stage, r.won
     FROM runs r JOIN users u ON u.id = r.user_id
-    WHERE r.mode = ?1 AND r.status = 'accepted' AND r.id = (
-      SELECT b.id FROM runs b WHERE b.user_id = r.user_id AND b.mode = ?1 AND b.status = 'accepted'
+    WHERE r.mode = ?1 AND r.day IS ?2 AND r.status = 'accepted' AND r.id = (
+      SELECT b.id FROM runs b WHERE b.user_id = r.user_id AND b.mode = ?1 AND b.day IS ?2 AND b.status = 'accepted'
       ORDER BY b.score DESC, b.submitted_at ASC LIMIT 1)
-    ORDER BY r.score DESC, r.submitted_at ASC LIMIT ?2`),
-  best: sql.prepare("SELECT MAX(score) AS score FROM runs WHERE user_id = ? AND mode = ? AND status = 'accepted'"),
+    ORDER BY r.score DESC, r.submitted_at ASC LIMIT ?3`),
+  best: sql.prepare("SELECT MAX(score) AS score FROM runs WHERE user_id = ? AND mode = ? AND day IS ? AND status = 'accepted'"),
   ahead: sql.prepare(`
     SELECT COUNT(*) AS n FROM (
-      SELECT user_id FROM runs WHERE mode = ? AND status = 'accepted' GROUP BY user_id HAVING MAX(score) > ?)`),
+      SELECT user_id FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted' GROUP BY user_id HAVING MAX(score) > ?)`),
+  players: sql.prepare("SELECT COUNT(DISTINCT user_id) AS n FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted'"),
   pending: sql.prepare(`
-    SELECT r.id, u.handle, r.mode, r.score, r.wpm, r.accuracy, r.flags, r.submitted_at
+    SELECT r.id, u.handle, r.mode, r.day, r.score, r.wpm, r.accuracy, r.flags, r.submitted_at
     FROM runs r JOIN users u ON u.id = r.user_id WHERE r.status = 'review' ORDER BY r.score DESC`),
 };
 
@@ -68,7 +81,12 @@ export const db = {
   lastIssuedAt: (userId) => q.lastIssued.get(userId).at || 0,
   issueRun(run) {
     q.abandon.run(run.userId);
-    q.issue.run(run.id, run.userId, run.mode, run.seed, run.issuedAt);
+    q.issue.run(run.id, run.userId, run.mode, run.seed, run.issuedAt, run.day ?? null);
+  },
+  // Seed do desafio do dia. O primeiro pedido sorteia; os outros leem a mesma.
+  dailySeed(day, fresh) {
+    q.addDaily.run(day, fresh);
+    return q.dailySeed.get(day).seed;
   },
   run: (id) => q.run.get(id) || null,
   // Devolve false se a partida já tinha sido fechada (envio repetido).
@@ -77,10 +95,12 @@ export const db = {
     return r.changes === 1;
   },
   setStatus: (id, status) => q.setStatus.run(status, id).changes === 1,
-  top: (mode, limit = 50) => q.top.all(mode, limit),
-  position(userId, mode) {
-    const best = q.best.get(userId, mode).score;
-    return best === null ? null : q.ahead.get(mode, best).n + 1;
+  top: (mode, day = null, limit = 50) => q.top.all(mode, day, limit),
+  // { position, score } da melhor partida do jogador, ou null se não tem.
+  standing(userId, mode, day = null) {
+    const score = q.best.get(userId, mode, day).score;
+    return score === null ? null : { position: q.ahead.get(mode, day, score).n + 1, score };
   },
+  players: (mode, day = null) => q.players.get(mode, day).n,
   pending: () => q.pending.all(),
 };

@@ -7,8 +7,12 @@ import { db } from './db.js';
 import { currentUser } from './auth.js';
 import { HttpError, json, readJson } from './util.js';
 import { judgeRun } from '../src/logcheck.js';
+import { dayKey, msToReset, simMode } from '../src/daily.js';
 
 const STATUS = { human: 'accepted', suspect: 'review', bot: 'rejected' };
+const MODES = ['campaign', 'endless', 'daily'];
+
+const dailySeed = (day) => db.dailySeed(day, randomInt(0, 2 ** 32));
 
 function requireUser(req) {
   const user = currentUser(req);
@@ -19,12 +23,14 @@ function requireUser(req) {
 export async function issueRun(req, res) {
   const user = requireUser(req);
   const { mode } = await readJson(req, 1000);
-  if (mode !== 'campaign' && mode !== 'endless') throw new HttpError(400, 'modo inválido');
+  if (!MODES.includes(mode)) throw new HttpError(400, 'modo inválido');
   const now = Date.now();
   if (now - db.lastIssuedAt(user.id) < 1500) throw new HttpError(429, 'espere um instante antes de começar outra partida');
-  const run = { id: randomUUID(), userId: user.id, mode, seed: randomInt(0, 2 ** 32), issuedAt: now };
+  // A partida do desafio vale para o dia em que começou, mesmo que termine depois da virada.
+  const day = mode === 'daily' ? dayKey(now) : null;
+  const run = { id: randomUUID(), userId: user.id, mode, day, seed: day ? dailySeed(day) : randomInt(0, 2 ** 32), issuedAt: now };
   db.issueRun(run);
-  json(res, 201, { id: run.id, seed: run.seed });
+  json(res, 201, { id: run.id, seed: run.seed, day });
 }
 
 export async function submitRun(req, res, id) {
@@ -35,7 +41,7 @@ export async function submitRun(req, res, id) {
   if (run.status !== 'issued') throw new HttpError(409, 'partida já encerrada');
 
   const client = body.client && typeof body.client === 'object' ? { verdict: body.client.verdict } : null;
-  const verdict = judgeRun({ mode: run.mode, seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client });
+  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client });
   if (!verdict.ok) {
     db.finishRun(id, 'rejected', null, { error: verdict.error }, null);
     return json(res, 200, { status: 'rejected', reason: verdict.error });
@@ -47,16 +53,33 @@ export async function submitRun(req, res, id) {
   json(res, 200, {
     status,
     score: verdict.summary.score,
-    position: status === 'accepted' ? db.position(user.id, run.mode) : null,
+    position: status === 'accepted' ? db.standing(user.id, run.mode, run.day).position : null,
+  });
+}
+
+// Desafio de hoje: a seed é a mesma para todo mundo, então não é segredo.
+// Quem joga sem login usa esta seed e fica só no ranking do navegador.
+export function daily(req, res) {
+  const now = Date.now();
+  const day = dayKey(now);
+  const user = currentUser(req);
+  json(res, 200, {
+    day,
+    seed: dailySeed(day),
+    resetsIn: msToReset(now),
+    players: db.players('daily', day),
+    you: user ? db.standing(user.id, 'daily', day) : null,
   });
 }
 
 export function leaderboard(req, res, query) {
-  const mode = query.get('mode') === 'endless' ? 'endless' : 'campaign';
+  const mode = MODES.includes(query.get('mode')) ? query.get('mode') : 'campaign';
+  const day = mode === 'daily' ? dayKey() : null;
   const user = currentUser(req);
   json(res, 200, {
     mode,
-    rows: db.top(mode).map((r) => ({ handle: r.handle, name: r.name, score: r.score, wpm: r.wpm, stage: r.stage, won: !!r.won })),
-    you: user ? db.position(user.id, mode) : null,
+    day,
+    rows: db.top(mode, day).map((r) => ({ handle: r.handle, name: r.name, score: r.score, wpm: r.wpm, stage: r.stage, won: !!r.won })),
+    you: user ? db.standing(user.id, mode, day) : null,
   });
 }

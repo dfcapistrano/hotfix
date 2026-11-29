@@ -84,7 +84,7 @@ body {
 }
 
 .panel.wide {
-  max-width: 46rem;
+  max-width: 68rem;
 }
 
 h1,
@@ -369,7 +369,7 @@ pre {
 
 .tables {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
   gap: 2rem;
   margin-bottom: 1.75rem;
 }
@@ -408,6 +408,11 @@ td:last-child {
   padding-left: 0.75rem;
   color: var(--dim);
   white-space: nowrap;
+}
+
+tr.me td {
+  color: var(--paper);
+  font-weight: 600;
 }
 
 td.empty {

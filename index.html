@@ -35,6 +35,10 @@
               Jogar campanha
               <small>10 fases, de HTML até Rust</small>
             </button>
+            <button id="btn-daily">
+              Jogar desafio do dia
+              <small id="daily-note">a mesma partida para todo mundo</small>
+            </button>
             <button id="btn-endless">
               Jogar modo infinito
               <small>todas as linguagens, até a prod cair</small>
@@ -77,6 +81,10 @@
           <h2>Ranking</h2>
           <p class="lede" id="rank-lede">Partidas salvas neste navegador.</p>
           <div class="tables">
+            <table>
+              <caption id="rank-daily-title">Desafio do dia</caption>
+              <tbody id="rank-daily"></tbody>
+            </table>
             <table>
               <caption>Campanha</caption>
               <tbody id="rank-campaign"></tbody>
