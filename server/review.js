@@ -10,7 +10,7 @@ if (!action) {
   if (!rows.length) console.log('Nenhuma partida aguardando revisão.');
   for (const r of rows) {
     const flags = JSON.parse(r.flags || '{}');
-    console.log(`${r.id}  @${r.handle}  ${r.mode}  ${r.score} pts  ${r.wpm} WPM  ${r.accuracy}%`);
+    console.log(`${r.id}  @${r.handle}  ${r.mode}${r.day ? ` ${r.day}` : ''}  ${r.score} pts  ${r.wpm} WPM  ${r.accuracy}%`);
     console.log(`  sinais: ${[...(flags.hard || []), ...(flags.soft || [])].join('; ')}`);
     console.log(`  métricas: ${JSON.stringify(flags.metrics || {})}`);
   }

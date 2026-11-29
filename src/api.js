@@ -15,8 +15,10 @@ export const api = {
   loginWithX: () => location.assign('/api/auth/x/login'),
   devLogin: (handle) => call('/api/auth/dev', { handle }),
   logout: () => quiet(call('/api/auth/logout', {})),
-  // { id, seed } da partida que vale para o ranking global
+  // { id, seed, day } da partida que vale para o ranking global
   newRun: (mode) => quiet(call('/api/runs', { mode })),
   submitRun: (id, payload) => call(`/api/runs/${id}`, payload),
   leaderboard: (mode) => quiet(call(`/api/leaderboard?mode=${mode}`)),
+  // { day, seed, resetsIn (ms), players, you } do desafio de hoje
+  daily: () => quiet(call('/api/daily')),
 };

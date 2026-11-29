@@ -8,10 +8,11 @@ import { createAudio } from './audio.js';
 import { store } from './storage.js';
 import { api } from './api.js';
 import { CONFIG } from './config.js';
+import { dayKey, dayLabel, localSeed, msToReset, simMode } from './daily.js';
 
 const $ = (id) => document.getElementById(id);
 const STEP = 1 / TICK_RATE;
-const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito' };
+const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito', daily: 'Desafio do dia' };
 const SEVERITY = { human: 0, suspect: 1, bot: 2 };
 const VERDICT = {
   human: { mark: '', text: 'Digitação verificada como humana.' },
@@ -34,6 +35,8 @@ let acc = 0;
 let last = performance.now();
 let endAt = 0;
 let account = null; // resposta de /api/me; null = sem servidor
+let daily = null; // resposta de /api/daily; null = sem servidor
+let runDay = null; // dia ('AAAA-MM-DD') da partida em curso, se for o desafio
 const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
 let demo = newDemo();
 
@@ -76,7 +79,38 @@ async function loadAccount() {
   const failed = new URLSearchParams(location.search).get('login') === 'erro';
   if (failed) history.replaceState(null, '', location.pathname);
   paintAccount(failed ? 'O login pelo X falhou. Tente de novo.' : '');
+  loadDaily();
 }
+
+// ---------- desafio do dia ----------
+
+async function loadDaily() {
+  const d = await api.daily();
+  // A virada é contada no relógio deste navegador a partir de quanto falta,
+  // para não depender de a hora dele bater com a do servidor.
+  daily = d && { ...d, resetAt: performance.now() + d.resetsIn };
+  paintDaily();
+}
+
+function paintDaily() {
+  const left = Math.max(0, daily ? daily.resetAt - performance.now() : msToReset());
+  const h = Math.floor(left / 3600000);
+  const m = Math.floor((left % 3600000) / 60000);
+  const turn = h ? `vira em ${h} h ${m} min` : `vira em ${Math.max(1, m)} min`;
+  const you = daily?.you;
+  const lead = you
+    ? `seu melhor: ${you.score.toLocaleString('pt-BR')} (posição ${you.position})`
+    : daily?.players
+      ? `${daily.players} ${daily.players === 1 ? 'jogador' : 'jogadores'} hoje`
+      : 'a mesma partida para todo mundo';
+  $('daily-note').textContent = `${lead} · ${turn}`;
+}
+
+setInterval(() => {
+  if (screen !== 'menu') return;
+  if (daily && performance.now() >= daily.resetAt) loadDaily();
+  else paintDaily();
+}, 30000);
 
 $('btn-login').onclick = async () => {
   if (account?.login === 'x') return api.loginWithX();
@@ -106,7 +140,18 @@ async function start(nextMode) {
   store.name = $('handle').value.trim();
   // Logado: o servidor escolhe a seed e depois refaz a partida para validar.
   ticket = account?.user ? await api.newRun(mode) : null;
-  sim = new Sim({ mode, seed: ticket ? ticket.seed : randomSeed() });
+  let seed = ticket ? ticket.seed : randomSeed();
+  runDay = null;
+  if (mode === 'daily') {
+    // Sem login a seed do dia vem de /api/daily; sem servidor, da própria data.
+    if (!ticket) {
+      const d = await api.daily();
+      seed = d ? d.seed : localSeed(dayKey());
+      runDay = d ? d.day : dayKey();
+    } else runDay = ticket.day;
+  }
+  sim = new Sim({ mode: simMode(mode), seed });
+  view.setDaily(runDay && dayLabel(runDay));
   guard = createAntiCheat();
   view.resetFx();
   acc = 0;
@@ -134,6 +179,7 @@ function toMenu() {
   screen = 'menu';
   view.resetFx();
   show('menu');
+  paintDaily();
   $('btn-campaign').focus();
 }
 
@@ -147,13 +193,16 @@ async function submitGlobal(run, log, ticks, check) {
     const r = await api.submitRun(run.id, { log, ticks, client: { verdict: check.verdict } });
     note.textContent =
       r.status === 'accepted'
-        ? `Posição ${r.position} no ranking global.`
+        ? run.day
+          ? `Posição ${r.position} no desafio de hoje.`
+          : `Posição ${r.position} no ranking global.`
         : r.status === 'review'
           ? 'Partida em revisão: entra no ranking global depois de conferida.'
           : `Partida recusada no ranking global${r.reason ? `: ${r.reason}` : ''}.`;
   } catch (err) {
     note.textContent = `O envio para o ranking global falhou: ${err.message}.`;
   }
+  if (run.day) loadDaily();
 }
 
 function finish() {
@@ -161,13 +210,13 @@ function finish() {
   // Dois olhares: o que o navegador viu no teclado e a mesma análise do log
   // que o servidor faz. Vale o pior dos dois.
   const seen = guard.report();
-  const judged = judgeRun({ mode, seed: sim.seed, log: sim.log, ticks: sim.tick, elapsedMs: (sim.tick * 1000) / TICK_RATE });
+  const judged = judgeRun({ mode: simMode(mode), seed: sim.seed, log: sim.log, ticks: sim.tick, elapsedMs: (sim.tick * 1000) / TICK_RATE });
   const worse = judged.ok && SEVERITY[judged.verdict] > SEVERITY[seen.verdict];
   const check = worse ? { ...judged, hard: [...seen.hard, ...judged.hard], soft: [...seen.soft, ...judged.soft], browser: seen.metrics } : seen;
   const name = account?.user ? `@${account.user.handle}` : store.name || 'anônimo';
   // Partida com automação confirmada não entra no ranking; suspeita entra marcada.
   const banned = check.verdict === 'bot';
-  const pos = banned ? null : store.add(mode, { name, score: r.score, wpm: r.wpm, accuracy: r.accuracy, stage: r.stageName, won: r.won, verdict: check.verdict, date: Date.now() });
+  const pos = banned ? null : store.add(runDay ? `daily:${runDay}` : mode, { name, score: r.score, wpm: r.wpm, accuracy: r.accuracy, stage: r.stageName, won: r.won, verdict: check.verdict, date: Date.now() });
 
   $('result-title').textContent = r.won ? 'Prod salva' : 'A prod caiu';
   $('result-title').className = r.won ? 'won' : 'lost';
@@ -175,7 +224,7 @@ function finish() {
     ? 'Você zerou a campanha, de HTML até Rust.'
     : mode === 'campaign'
       ? `Você segurou até a fase ${r.stage} de ${STAGES.length}, ${r.stageName}.`
-      : `Você aguentou ${Math.floor(r.seconds / 60)} min ${r.seconds % 60} s no modo infinito.`;
+      : `Você aguentou ${Math.floor(r.seconds / 60)} min ${r.seconds % 60} s no ${runDay ? `desafio de ${dayLabel(runDay)}` : 'modo infinito'}.`;
   $('result-score').textContent = r.score.toLocaleString('pt-BR');
   $('result-wpm').textContent = r.wpm;
   $('result-acc').textContent = `${r.accuracy}%`;
@@ -189,7 +238,9 @@ function finish() {
   submitGlobal(ticket, sim.log, sim.tick, seen);
 
   const url = CONFIG.siteUrl || location.origin + location.pathname;
-  const text = r.won
+  const text = runDay
+    ? `Desafio do dia no Hotfix (${dayLabel(runDay)}): ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM com ${r.accuracy}% de precisão. A partida é a mesma para todo mundo: quem faz mais?`
+    : r.won
     ? `Zerei o Hotfix, de HTML até Rust: ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM. Quem segura a prod melhor?`
     : `Segurei a prod até ${r.stageName} no Hotfix: ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM com ${r.accuracy}% de precisão. Quem dura mais?`;
   $('btn-share').href = `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
@@ -206,7 +257,8 @@ function finish() {
   }, 900);
 }
 
-function fillTable(body, rows, toCells) {
+// me = { handle, standing } do jogador logado, para destacar a linha dele.
+function fillTable(body, rows, toCells, me) {
   body.replaceChildren();
   if (!rows.length) {
     const td = body.insertRow().insertCell();
@@ -217,6 +269,7 @@ function fillTable(body, rows, toCells) {
   }
   rows.forEach((row, i) => {
     const tr = body.insertRow();
+    if (me && row.handle === me.handle) tr.className = 'me';
     tr.insertCell().textContent = i + 1;
     const who = tr.insertCell();
     const { name, mark } = toCells(row);
@@ -230,18 +283,31 @@ function fillTable(body, rows, toCells) {
     tr.insertCell().textContent = row.score.toLocaleString('pt-BR');
     tr.insertCell().textContent = `${row.wpm} WPM, ${row.won ? 'zerou' : row.stage}`;
   });
+  // Quem ficou abaixo da lista vê a própria posição no fim.
+  if (me?.standing && !rows.some((row) => row.handle === me.handle)) {
+    const tr = body.insertRow();
+    tr.className = 'me';
+    tr.insertCell().textContent = me.standing.position;
+    tr.insertCell().textContent = `@${me.handle}`;
+    tr.insertCell().textContent = me.standing.score.toLocaleString('pt-BR');
+    tr.insertCell().textContent = 'sua melhor';
+  }
 }
 
 async function renderRank() {
+  const modes = ['daily', 'campaign', 'endless'];
   const online = account && account.login !== 'off';
-  const boards = online ? await Promise.all(['campaign', 'endless'].map((m) => api.leaderboard(m))) : null;
+  const boards = online ? await Promise.all(modes.map((m) => api.leaderboard(m))) : null;
   const global = boards?.every(Boolean);
   $('rank-lede').textContent = global
     ? 'Ranking global: a melhor partida de cada jogador, refeita e conferida no servidor.'
     : 'Partidas salvas neste navegador.';
-  ['campaign', 'endless'].forEach((m, i) => {
-    if (global) fillTable($(`rank-${m}`), boards[i].rows, (row) => ({ name: `@${row.handle}` }));
-    else fillTable($(`rank-${m}`), store.scores(m).slice(0, 10), (row) => ({ name: row.name, mark: VERDICT[row.verdict]?.mark }));
+  const today = global ? boards[0].day : dayKey();
+  $('rank-daily-title').textContent = `Desafio de ${dayLabel(today)}`;
+  modes.forEach((m, i) => {
+    const handle = account?.user?.handle;
+    if (global) fillTable($(`rank-${m}`), boards[i].rows, (row) => ({ name: `@${row.handle}` }), handle && { handle, standing: boards[i].you });
+    else fillTable($(`rank-${m}`), store.scores(m === 'daily' ? `daily:${today}` : m).slice(0, 10), (row) => ({ name: row.name, mark: VERDICT[row.verdict]?.mark }));
   });
 }
 
@@ -281,6 +347,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 $('btn-campaign').onclick = () => start('campaign');
+$('btn-daily').onclick = () => start('daily');
 $('btn-endless').onclick = () => start('endless');
 $('btn-rank').onclick = async () => {
   await renderRank();
@@ -309,6 +376,7 @@ soundBtn.onclick = () => {
 };
 paintSound();
 paintAccount();
+paintDaily();
 loadAccount();
 mountDecoys($('lanes'));
 
