@@ -43,7 +43,8 @@ if (!action) {
     reviewed: r.reviewed_at !== null,
     client: JSON.parse(r.flags || '{}').client?.metricas || null,
   }));
-  for (const line of report(calibrate(runs))) console.log(line);
+  const names = Object.fromEntries(rows.map((r) => [r.user_id, `@${r.handle}`]));
+  for (const line of report({ ...calibrate(runs), names })) console.log(line);
 } else if ((action === 'aceitar' || action === 'recusar') && id) {
   const run = db.run(id);
   if (!run || run.status !== 'review') console.log('Partida não encontrada entre as pendentes.');

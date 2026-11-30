@@ -12,6 +12,13 @@
 // até o fim, porque ali há gente sendo marcada. Apertar anda só metade do
 // caminho por vez: a amostra diz até onde gente chega, não onde os bots
 // estão, e uma amostra pequena ou parecida demais apertaria além da conta.
+//
+// A amostra também não é de confiança: bot que o juiz aceitou está nela, e
+// quem quisesse empurrar um limiar jogaria no limite dele até a calibração
+// ceder. Três travas: cada conta entra com poucas partidas, a borda só vale
+// onde várias contas chegam, e afrouxar tem teto por calibração. Não fecham
+// a porta; fazem o empurrão custar várias contas e várias rodadas, e o
+// relatório diz quais contas estão na borda para quem aplica olhar antes.
 
 import { judgeRun, signalFires, DEFAULTS, SIGNALS, TUNING } from './judge.js';
 
@@ -19,6 +26,9 @@ const MIN_SAMPLE = 30; // partidas com a medida para valer uma sugestão
 const MIN_PLAYERS = 5; // e de quantas contas diferentes elas têm de vir
 const EDGE = 0.01; // fatia de gente que pode ficar do lado errado do limiar
 const HISTORY = 10; // quantas partidas aceitas formam o ritmo habitual
+const PER_ACCOUNT = 10; // partidas mais recentes de cada conta que entram na amostra
+const BACKING = 3; // contas diferentes que precisam chegar à borda para ela valer
+const MAX_LOOSEN = 0.2; // fatia do valor atual que um limiar pode afrouxar por calibração
 // [mais sensível, mais duro] da mesma medida: o primeiro não pode passar do segundo
 const PAIRS = [['cvSoft', 'cvHard'], ['modeSoft', 'modeHard'], ['peakSoft', 'peakHard'], ['fastLockSoft', 'fastLockHard'], ['cpLateSoft', 'cpLateHard'], ['cpDriftSoft', 'cpDriftReview']];
 
@@ -35,6 +45,40 @@ const tidy = (x) => +x.toPrecision(3);
 // Afasta o valor da amostra: para baixo num limiar que dispara abaixo, para cima nos outros.
 const away = (value, side, share) => value + (side === 'below' ? -1 : 1) * Math.abs(value) * share;
 const stricter = (a, b, side) => (side === 'below' ? a > b : a < b);
+
+// As últimas PER_ACCOUNT partidas de cada conta (a lista vem em ordem de envio).
+function trimmed(entries) {
+  const seen = new Map();
+  const out = [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const n = seen.get(entries[i].run.userId) || 0;
+    if (n < PER_ACCOUNT) out.push(entries[i]);
+    seen.set(entries[i].run.userId, n + 1);
+  }
+  return out.reverse();
+}
+
+// Até onde gente chega do lado em que o limiar dispara: a fatia EDGE da
+// amostra, mas nunca além do ponto que BACKING contas diferentes alcançam.
+// points: [{ value, userId }]. Devolve { value, accounts } com as contas que
+// estão nessa borda ou além dela.
+function edgeOf(points, side) {
+  const sign = side === 'below' ? 1 : -1; // ordena do mais extremo para o menos
+  const sorted = [...points].sort((a, b) => sign * (a.value - b.value));
+  const q = quantile(sortNum(points.map((p) => p.value)), side === 'below' ? EDGE : 1 - EDGE);
+  const accounts = new Set();
+  let backed = null;
+  for (const p of sorted) {
+    accounts.add(p.userId);
+    if (accounts.size >= BACKING) {
+      backed = p.value;
+      break;
+    }
+  }
+  if (backed === null) return null;
+  const value = sign * (q - backed) > 0 ? q : backed; // o menos extremo dos dois
+  return { value, accounts: [...new Set(sorted.filter((p) => sign * (p.value - value) <= 0).map((p) => p.userId))] };
+}
 
 // Julga todas as partidas com os limiares dados. As partidas vêm em ordem de
 // envio, e o ritmo habitual de cada conta é refeito como era na hora.
@@ -64,26 +108,34 @@ export function calibrate(runs, tuning = TUNING) {
   for (const [key, signal] of Object.entries(SIGNALS)) {
     const having = (set) => set.filter((e) => signal.enough(e.verdict.counts) && Number.isFinite(e.verdict.measures[signal.measure]));
     const values = (set) => sortNum(having(set).map((e) => e.verdict.measures[signal.measure]));
-    const sample = values(people);
+    const kept = trimmed(having(people));
+    const sample = sortNum(kept.map((e) => e.verdict.measures[signal.measure]));
     const row = {
       key,
       ...signal,
       current: tuning[key],
       n: sample.length,
-      players: new Set(having(people).map((e) => e.run.userId)).size,
+      players: new Set(kept.map((e) => e.run.userId)).size,
       low: quantile(sample, EDGE),
       median: quantile(sample, 0.5),
       high: quantile(sample, 1 - EDGE),
       fired: people.filter((e) => signalFires(key, e.verdict.measures, e.verdict.counts, tuning)).length,
       rejectedMedian: quantile(values(rejected), 0.5),
       suggestion: null,
+      loosens: false,
+      edgeAccounts: [],
     };
-    if (row.n >= MIN_SAMPLE && row.players >= MIN_PLAYERS) {
-      const edge = signal.side === 'below' ? row.low : row.high;
+    const edge = row.n >= MIN_SAMPLE && row.players >= MIN_PLAYERS ? edgeOf(kept.map((e) => ({ value: e.verdict.measures[signal.measure], userId: e.run.userId })), signal.side) : null;
+    if (edge) {
       // folga além da borda: 10% num limiar que recusa, 5% nos outros
-      const safe = away(edge, signal.side, signal.level === 'hard' ? 0.1 : 0.05);
-      if (stricter(row.current, safe, signal.side)) row.suggestion = tidy(safe);
-      else row.suggestion = signal.level === 'hard' ? row.current : tidy((row.current + safe) / 2);
+      const safe = away(edge.value, signal.side, signal.level === 'hard' ? 0.1 : 0.05);
+      if (stricter(row.current, safe, signal.side)) {
+        // afrouxar: no máximo MAX_LOOSEN do valor atual de cada vez
+        const floor = away(row.current, signal.side, MAX_LOOSEN);
+        row.suggestion = tidy(stricter(floor, safe, signal.side) ? floor : safe);
+        row.loosens = row.suggestion !== row.current;
+        row.edgeAccounts = edge.accounts;
+      } else row.suggestion = signal.level === 'hard' ? row.current : tidy((row.current + safe) / 2);
     }
     rows.push(row);
   }
@@ -126,6 +178,8 @@ export function calibrate(runs, tuning = TUNING) {
     pending: valid.filter((e) => e.run.status === 'review').length,
     minSample: MIN_SAMPLE,
     minPlayers: MIN_PLAYERS,
+    perAccount: PER_ACCOUNT,
+    backing: BACKING,
     rows,
     suggested,
     // o JUDGE_TUNING inteiro: o que já estava trocado no ambiente mais a sugestão
@@ -144,15 +198,21 @@ export function report(c) {
   const lines = [];
   lines.push(`${c.total} partidas com log: ${c.people} aceitas (${c.reviewed} na revisão manual), ${c.rejected} recusadas, ${c.pending} aguardando revisão${c.unreadable ? `, ${c.unreadable} que esta versão não refaz` : ''}.`);
   if (!c.people) return [...lines, 'Sem partidas aceitas não há o que calibrar.'];
-  lines.push(`Medidas das partidas aceitas. Sugestão só com ${c.minSample} ou mais partidas que tenham a medida, de ${c.minPlayers} ou mais contas.`, '');
+  lines.push(`Medidas das partidas aceitas, até ${c.perAccount} por conta. Sugestão só com ${c.minSample} ou mais partidas que tenham a medida, de ${c.minPlayers} ou mais contas.`, '');
   const table = [['limiar', 'efeito', 'dispara se', 'atual', 'n', '1%', 'mediana', '99%', 'disparou', 'recusadas', 'sugerido']];
   for (const r of c.rows) {
-    table.push([r.key, LEVEL[r.level], `${r.measure} ${SIDE[r.side]}`, num(r.current), String(r.n), num(r.low), num(r.median), num(r.high), `${r.fired}/${c.people}`, num(r.rejectedMedian), r.suggestion === null ? 'amostra pequena' : r.suggestion === r.current ? 'manter' : num(r.suggestion)]);
+    table.push([r.key, LEVEL[r.level], `${r.measure} ${SIDE[r.side]}`, num(r.current), String(r.n), num(r.low), num(r.median), num(r.high), `${r.fired}/${c.people}`, num(r.rejectedMedian), r.suggestion === null ? 'amostra pequena' : r.suggestion === r.current ? 'manter' : `${num(r.suggestion)}${r.loosens ? ' (afrouxa)' : ''}`]);
   }
   const width = table[0].map((_, col) => Math.max(...table.map((row) => row[col].length)));
   for (const row of table) lines.push(row.map((cell, col) => cell.padEnd(width[col])).join('  ').trimEnd());
   lines.push('', '"recusadas" é a mediana da mesma medida nas partidas recusadas, para ver se o limiar separa os dois grupos.');
   lines.push('Limiar que recusa só é afrouxado: quem ele recusou não está entre as aceitas. Os outros apertam metade do caminho por vez.');
+
+  const loosened = c.rows.filter((r) => r.loosens);
+  if (loosened.length) {
+    lines.push('', `Afrouxar pede cuidado: bot que o juiz aceitou também está na amostra. A borda só conta onde ${c.backing} contas chegam; confira as partidas delas antes de aplicar.`);
+    for (const r of loosened) lines.push(`  ${r.key}: contas ${r.edgeAccounts.map((id) => c.names?.[id] ?? id).join(', ')}`);
+  }
 
   if (c.measured.length) {
     lines.push('', 'Medido sem limiar no servidor (1%, mediana, 99% das aceitas):');

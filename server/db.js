@@ -105,9 +105,10 @@ const q = {
   // as últimas partidas julgadas que ainda têm o log, da mais antiga para a mais nova
   judged: sql.prepare(`
     SELECT * FROM (
-      SELECT id, user_id, mode, seed, issued_at, submitted_at, status, ticks, log, sim, flags, reviewed_at FROM runs
-      WHERE log IS NOT NULL AND score IS NOT NULL AND status IN ('accepted', 'review', 'rejected')
-      ORDER BY submitted_at DESC LIMIT ?)
+      SELECT r.id, r.user_id, u.handle, r.mode, r.seed, r.issued_at, r.submitted_at, r.status, r.ticks, r.log, r.sim, r.flags, r.reviewed_at
+      FROM runs r JOIN users u ON u.id = r.user_id
+      WHERE r.log IS NOT NULL AND r.score IS NOT NULL AND r.status IN ('accepted', 'review', 'rejected')
+      ORDER BY r.submitted_at DESC LIMIT ?)
     ORDER BY submitted_at ASC`),
   pending: sql.prepare(`
     SELECT r.id, u.handle, r.mode, r.day, r.score, r.wpm, r.accuracy, r.flags, r.submitted_at
