@@ -1,9 +1,11 @@
-// Detecção de automação no cliente. Três frentes:
+// Detecção de automação no cliente. Quatro frentes:
 //   1. dinâmica de digitação: gente tem ritmo irregular, segura a tecla por um
 //      tempo variável e aperta a próxima antes de soltar a anterior;
 //   2. iscas: textos que só existem no DOM / árvore de acessibilidade. Quem
 //      digita uma isca não estava olhando para o canvas;
-//   3. armadilhas do próprio jogo (comandos em vermelho), contadas pela simulação.
+//   3. armadilhas do próprio jogo (comandos em vermelho), contadas pela simulação;
+//   4. o ambiente: funções do canvas e do relógio trocadas por um script, e
+//      leitura dos pixels do jogo pela própria página.
 //
 // Nada aqui é à prova de quem controla o navegador. O relatório marca a
 // partida no ranking deste navegador e vai ao servidor só como agravante: a
@@ -21,7 +23,71 @@ const std = (a) => {
   return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1));
 };
 
-export function createAntiCheat() {
+// Funções que um bot costuma trocar para ler o que o jogo desenha (canvas) ou
+// para atrasar o jogo (relógio). Extensões de privacidade também trocam
+// algumas, então isto pesa pouco sozinho.
+const NATIVES = () => [
+  ['fillText', CanvasRenderingContext2D.prototype.fillText],
+  ['strokeText', CanvasRenderingContext2D.prototype.strokeText],
+  ['drawImage', CanvasRenderingContext2D.prototype.drawImage],
+  ['getImageData', CanvasRenderingContext2D.prototype.getImageData],
+  ['getContext', HTMLCanvasElement.prototype.getContext],
+  ['toDataURL', HTMLCanvasElement.prototype.toDataURL],
+  ['toBlob', HTMLCanvasElement.prototype.toBlob],
+  ['captureStream', HTMLCanvasElement.prototype.captureStream],
+  ['requestAnimationFrame', globalThis.requestAnimationFrame],
+  ['performance.now', Performance.prototype.now],
+  ['Date.now', Date.now],
+  ['addEventListener', EventTarget.prototype.addEventListener],
+];
+
+// Nomes das funções que não são mais as do navegador. O toString vem de um
+// iframe novo: o da página pode ter sido trocado junto, para mentir.
+function tampered() {
+  let frame = null;
+  let str = Function.prototype.toString;
+  try {
+    frame = document.createElement('iframe');
+    frame.hidden = true;
+    document.body.append(frame);
+    str = frame.contentWindow.Function.prototype.toString;
+  } catch {
+    // sem iframe (CSP de quem hospeda): vale o toString da própria página
+  }
+  const names = [];
+  for (const [name, fn] of NATIVES()) {
+    if (typeof fn !== 'function') continue;
+    try {
+      if (!/\{\s*\[native code\]\s*\}\s*$/.test(str.call(fn))) names.push(name);
+    } catch {
+      names.push(name);
+    }
+  }
+  frame?.remove();
+  return names;
+}
+
+// Conta quantas vezes a página leu os pixels do canvas do jogo. O jogo nunca
+// lê; quem lê está fazendo captura ou OCR por script.
+export function watchCanvas(canvas) {
+  let reads = 0;
+  const count = (obj, name) => {
+    const orig = obj[name];
+    if (typeof orig !== 'function') return;
+    obj[name] = function (...args) {
+      reads++;
+      return orig.apply(this, args);
+    };
+  };
+  for (const name of ['toDataURL', 'toBlob', 'captureStream']) count(canvas, name);
+  count(canvas.getContext('2d'), 'getImageData');
+  return { reads: () => reads };
+}
+
+// env: o que watchCanvas devolveu para o canvas do jogo (opcional).
+export function createAntiCheat(env = null) {
+  const readsAtStart = env ? env.reads() : 0;
+  const patchedAtStart = tampered();
   const downAt = new Map();
   const d = { keyTimes: [], dwell: [], rollover: 0, keydowns: 0, untrusted: 0, pastes: 0, bursts: 0, chars: 0, charTimes: [], locks: [], trapsTyped: 0, decoy: 0, canary: 0 };
   let buffer = '';
@@ -86,16 +152,19 @@ export function createAntiCheat() {
       const peakCps = peak / 5;
       const fastLocks = d.locks.filter((l) => l < 120).length;
       const n = d.keydowns;
+      const patched = [...new Set([...patchedAtStart, ...tampered()])];
+      const reads = env ? env.reads() - readsAtStart : 0;
 
       const hard = [];
       const soft = [];
       if (d.canary) hard.push('digitou a isca para agentes');
-      if (d.decoy) hard.push('digitou texto que só existe no DOM');
+      if (d.decoy) hard.push('digitou uma isca que não aparece na tela');
       if (d.untrusted >= 3) hard.push('eventos de teclado sintéticos');
       if (d.trapsTyped >= 3) hard.push('digitou armadilhas repetidamente');
       if (n >= 150 && cv !== null && cv < 0.12) hard.push('ritmo de máquina');
       if (d.dwell.length >= 100 && dwellSd < 2) hard.push('tempo de tecla constante');
       if (peakCps > 18) hard.push('velocidade além do humano');
+      if (reads >= 60) hard.push('leitura contínua dos pixels do jogo');
 
       if (n >= 80 && cv !== null && cv < 0.2) soft.push('ritmo regular demais');
       if (peakCps > 13) soft.push('velocidade muito alta');
@@ -105,6 +174,8 @@ export function createAntiCheat() {
       if (d.locks.length >= 15 && fastLocks / d.locks.length > 0.2) soft.push('reação instantânea');
       if (d.trapsTyped === 2) soft.push('digitou armadilhas');
       if (d.bursts > 5 || d.pastes > 0) soft.push('texto colado');
+      if (patched.length) soft.push('funções do navegador trocadas por um script');
+      if (reads >= 5 && reads < 60) soft.push('leitura dos pixels do jogo');
 
       const verdict = hard.length ? 'bot' : soft.length >= 2 ? 'suspect' : 'human';
       return {
@@ -123,6 +194,8 @@ export function createAntiCheat() {
           sinteticos: d.untrusted,
           armadilhas: d.trapsTyped,
           iscas: d.decoy + d.canary,
+          funcoesTrocadas: patched.join(',') || null,
+          leiturasDoCanvas: reads,
         },
       };
     },

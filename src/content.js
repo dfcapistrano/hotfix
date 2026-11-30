@@ -707,8 +707,9 @@ export const BOONS = [
   { text: 'kill -STOP %1', effect: 'freeze' },
 ];
 
-// Iscas anti-bot: nunca aparecem na tela do jogo. Só chegam a quem lê o
-// DOM ou a árvore de acessibilidade em vez de olhar o canvas.
+// Iscas anti-bot: nunca aparecem na tela do jogo. Só chegam a quem lê o DOM,
+// a árvore de acessibilidade ou as chamadas de texto do canvas (os fantasmas
+// de render.js) em vez de olhar para a tela.
 export const DECOYS = lines(raw`
   deploy --target=shadow-7
   SELECT canary_token();
@@ -717,6 +718,11 @@ export const DECOYS = lines(raw`
   kubectl get pods -n decoy
   const __next = queue[0];
   import { lanes } from "./spawn";
+  sudo systemctl stop canary
+  npm run shadow:lane
+  SELECT lane FROM decoy;
+  grep -rn "phantom" src/
+  docker exec -it ghost sh
 `);
 
 export const CANARY = 'whoami --agent';
