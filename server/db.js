@@ -82,14 +82,16 @@ const q = {
     ORDER BY r.submitted_at ASC LIMIT 1`),
   setStatus: sql.prepare('UPDATE runs SET status = ?, reviewed_at = ? WHERE id = ?'),
   // Melhor partida aceita de cada jogador. O dia é NULL fora do desafio, e
-  // "day IS ?" compara certo nos dois casos.
+  // "day IS ?" compara certo nos dois casos. Modo e dia entram duas vezes na
+  // lista de valores: parâmetro numerado repetido (?1 ... ?1) dá "column
+  // index out of range" no node:sqlite do Node 22.13.
   top: sql.prepare(`
     SELECT u.handle, u.name, r.score, r.wpm, r.accuracy, r.stage, r.won
     FROM runs r JOIN users u ON u.id = r.user_id
-    WHERE r.mode = ?1 AND r.day IS ?2 AND r.status = 'accepted' AND r.id = (
-      SELECT b.id FROM runs b WHERE b.user_id = r.user_id AND b.mode = ?1 AND b.day IS ?2 AND b.status = 'accepted'
+    WHERE r.mode = ? AND r.day IS ? AND r.status = 'accepted' AND r.id = (
+      SELECT b.id FROM runs b WHERE b.user_id = r.user_id AND b.mode = ? AND b.day IS ? AND b.status = 'accepted'
       ORDER BY b.score DESC, b.submitted_at ASC LIMIT 1)
-    ORDER BY r.score DESC, r.submitted_at ASC LIMIT ?3`),
+    ORDER BY r.score DESC, r.submitted_at ASC LIMIT ?`),
   best: sql.prepare("SELECT MAX(score) AS score FROM runs WHERE user_id = ? AND mode = ? AND day IS ? AND status = 'accepted'"),
   ahead: sql.prepare(`
     SELECT COUNT(*) AS n FROM (
@@ -175,7 +177,7 @@ export const db = {
   // @ de outro jogador com o mesmo log no mesmo dia do desafio, ou null.
   twin: (day, logHash, userId) => q.twin.get(day, logHash, userId)?.handle || null,
   setStatus: (id, status) => q.setStatus.run(status, Date.now(), id).changes === 1,
-  top: (mode, day = null, limit = 50) => q.top.all(mode, day, limit),
+  top: (mode, day = null, limit = 50) => q.top.all(mode, day, mode, day, limit),
   // { position, score } da melhor partida do jogador, ou null se não tem.
   standing(userId, mode, day = null) {
     const score = q.best.get(userId, mode, day).score;
