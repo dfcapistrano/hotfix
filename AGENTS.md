@@ -7,15 +7,17 @@ Jogo de digitação no navegador com ranking global. O cliente joga uma simulaç
 | Comando | O que faz |
 | --- | --- |
 | `npm start` | Sobe o servidor em http://localhost:5173 (lê `.env` se existir) |
+| `npm test` | Roda os testes (`node:test`, menos de um segundo); o CI roda o mesmo em cada PR |
+| `node --test test/judge.test.js` | Roda um arquivo de teste só |
 | `npm run review` | Lista as partidas em revisão; ver `server/review.js` para os outros usos |
-| `node --check <arquivo>` | Confere a sintaxe; é a única checagem automática que existe |
 
-Não há build, lint, formatador nem testes automatizados. Node 22.13 ou mais novo, **sem dependências npm**: não adicione pacote sem o dono pedir.
+Não há build, lint nem formatador. Node 22.13 ou mais novo, **sem dependências npm**: não adicione pacote sem o dono pedir.
 
 ## Mapa
 
 - `src/`: tudo o que roda no navegador. `sim.js`, `content.js`, `rng.js` e `daily.js` também são importados pelo servidor.
 - `server/`: HTTP (`index.js`), login pelo X (`auth.js`), partidas e ranking (`runs.js`), juiz (`judge.js`), calibração (`calibrate.js`), revisão manual (`review.js`), banco (`db.js`).
+- `test/`: um arquivo por área e os jogadores de teste em `helpers.js`. A tabela do README diz o que cada um cobre.
 - `deploy/`: script de publicação e cópia da configuração do Caddy.
 
 ## Invariantes
@@ -43,6 +45,9 @@ Partida jogada por automação (teclas sintéticas, script, agente de navegador)
 
 ## Como verificar uma mudança
 
+- `npm test` antes e depois. Mudança de comportamento vem com teste: regra do jogo em `test/sim.test.js`, julgamento em `test/judge.test.js`, rota em `test/api.test.js`.
+- Se `partidas de referência` em `test/sim.test.js` falhar, um mesmo log passou a dar outro placar. Sendo de propósito, suba `SIM_VERSION` e atualize a tabela `GOLDEN`; nunca atualize a tabela sem subir a versão.
+- Os testes não cobrem o que depende de navegador (`render.js`, `input.js`, `anticheat.js`, `main.js`) nem o login pelo X: isso se confere à mão, como abaixo.
 - Servidor local com login de teste: `HOTFIX_DEV_LOGIN=1 DB_PATH=/caminho/temporario.db npm start`. O login de teste é ignorado em produção e quando as chaves do X estão definidas.
 - `http://localhost:5173/?debug=1` mostra na tela de resultado o relatório do navegador e expõe a partida em `globalThis.__hotfix.sim`.
 - Para conferir a simulação sem navegador, importe `Sim`, `runLog` ou `replay` de `src/sim.js` num script Node.

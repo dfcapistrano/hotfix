@@ -23,6 +23,7 @@ O servidor escuta na porta **5173** por padrão (`PORT` em `server/util.js`). Ab
 | Comando | O que faz |
 | --- | --- |
 | `npm start` | Sobe o servidor (`server/index.js`) |
+| `npm test` | Roda os testes (`test/*.test.js`) |
 | `npm run review` | Lista as partidas em revisão |
 | `npm run review metricas [n]` | Métricas das últimas n partidas (padrão **30**) |
 | `npm run review calibrar [n]` | Julga de novo as últimas n partidas já julgadas (padrão **2000**) da versão atual da simulação e imprime a linha `JUDGE_TUNING` |
@@ -109,6 +110,21 @@ Arquivos públicos: `/`, `/index.html`, `/styles.css` e `/src/*.js`. `server/`, 
 - Ao subir e de hora em hora (`db.purge` em `server/db.js`): partidas emitidas e nunca enviadas há mais de **24 h** são removidas, e só as `LOG_KEEP` partidas mais novas ficam com o log de teclas. Placar e sinais continuam; partida aguardando revisão nunca perde o log.
 - As linhas do ranking e o número de jogadores do dia ficam **5 s** em cache na memória (`server/runs.js`).
 
+## Testes
+
+`npm test` usa o `node:test` do próprio Node, sem dependências, e leva menos de um segundo. O GitHub roda a mesma suíte em cada PR, no Node 22.13 e no 24 (`.github/workflows/testes.yml`).
+
+| Arquivo | O que cobre |
+| --- | --- |
+| `test/sim.test.js` | Simulação: partidas de referência, refazer pelo log, regras de acerto, erro, armadilha e comando do bem |
+| `test/content.test.js` | Conteúdo das fases, iscas, desafio do dia, conquistas e raio-x |
+| `test/judge.test.js` | Juiz: formato do envio, o que é recusado, pontos de controle, limiares e calibração |
+| `test/util.test.js` | Cookies assinados e leitura do corpo dos pedidos |
+| `test/db.test.js` | Ranking, log repetido e faxina, num banco temporário |
+| `test/api.test.js` | A API de ponta a ponta, contra um servidor de verdade com login de teste |
+
+Os jogadores de teste ficam em `test/helpers.js`: um que não digita, um metrônomo, um que cola texto e um digitador com ritmo irregular. Não cobertos: o que depende de navegador (`render.js`, `input.js`, `anticheat.js`, `main.js`) e o login pelo X.
+
 ## Modo estático
 
 Se o jogo estiver só como arquivos (sem `/api`), as chamadas falham e o cliente trata como `null` (`src/api.js`). Não há ranking global: vale o ranking local deste navegador (`localStorage`).
@@ -120,6 +136,7 @@ index.html          página
 styles.css
 src/                cliente e simulação
 server/             HTTP, auth, ranking, juiz, revisão
+test/               testes (node:test)
 deploy/             deploy.sh e Caddy
 Dockerfile
 docker-compose.yml
