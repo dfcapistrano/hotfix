@@ -522,6 +522,17 @@ $('handle').onchange = () => (store.name = $('handle').value.trim());
 // O link só aparece depois de configurado em config.js.
 $('coffee').href = CONFIG.supportUrl;
 $('coffee').hidden = !CONFIG.supportUrl || CONFIG.supportUrl.includes('SEU_USUARIO');
+// Patrocínio: texto puro vindo de config.js, sem script nem imagem de terceiros.
+const sponsor = CONFIG.sponsor;
+if (sponsor?.name && /^https:\/\//.test(sponsor.url)) {
+  for (const el of document.querySelectorAll('.sponsor')) {
+    const link = el.querySelector('a');
+    link.href = sponsor.url;
+    link.textContent = sponsor.name;
+    el.querySelector('span').textContent = sponsor.tagline ? `· ${sponsor.tagline}` : '';
+    el.hidden = false;
+  }
+}
 
 const soundBtn = $('btn-sound');
 const paintSound = () => (soundBtn.textContent = audio.on ? 'Som ligado' : 'Som desligado');
