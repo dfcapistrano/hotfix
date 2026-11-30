@@ -14,6 +14,10 @@ import { drawCard, copyCard, downloadCard } from './card.js';
 
 const $ = (id) => document.getElementById(id);
 const STEP = 1 / TICK_RATE;
+// Quanto tempo de jogo um único avanço pode recuperar, em segundos. Com isto
+// a partida acompanha o relógio até em 1 quadro por segundo; um travamento
+// maior que isso não vira um salto de vários segundos na tela.
+const CATCH_UP = 1;
 const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito', daily: 'Desafio do dia', practice: 'Treino' };
 const VERDICT = {
   human: { mark: '', text: 'Digitação verificada como humana.' },
@@ -36,8 +40,8 @@ let practiceStage = 0; // fase escolhida no treino
 let checkpoint = null; // { sent, busy, next } dos pontos de controle da partida em curso
 let ticket = null; // { id, seed } quando a partida vale para o ranking global
 let mode = 'campaign';
-let acc = 0;
-let last = performance.now();
+let acc = 0; // tempo já passado que ainda não virou um tick inteiro
+let last = performance.now(); // até que instante o relógio do jogo já foi contado
 let endAt = 0;
 let account = null; // resposta de /api/me; null = sem servidor
 let daily = null; // resposta de /api/daily; null = sem servidor
@@ -164,6 +168,7 @@ async function start(nextMode, stage = practiceStage) {
   checkpoint = { sent: 0, busy: false, next: CHECKPOINT_TICKS };
   view.resetFx();
   acc = 0;
+  last = performance.now();
   show(null);
   screen = 'playing';
   input.reset();
@@ -181,6 +186,7 @@ function resume() {
   show(null);
   screen = 'playing';
   acc = 0;
+  last = performance.now();
   input.reset();
   input.focus();
 }
@@ -200,7 +206,10 @@ async function submitGlobal(run, log, ticks, check) {
   if (!run) return (note.textContent = 'Sem conexão com o servidor: esta partida não foi para o ranking global.');
   note.textContent = 'Enviando para o ranking global…';
   try {
-    const r = await api.submitRun(run.id, { log, ticks, sim: SIM_VERSION, client: { verdict: check.verdict } });
+    // O relatório do navegador vai junto. O servidor só o usa para agravar; os
+    // sinais e as métricas ficam para quem revisa e para a calibração.
+    const client = { verdict: check.verdict, review: check.review.length > 0, signals: [...check.hard, ...check.soft, ...check.review], metrics: check.metrics };
+    const r = await api.submitRun(run.id, { log, ticks, sim: SIM_VERSION, client });
     note.textContent =
       r.status === 'accepted'
         ? run.day
@@ -425,20 +434,29 @@ function paintBadgeCount() {
 
 // ---------- entrada ----------
 
+// t é a hora em que a tecla foi apertada. A simulação anda até ali antes de
+// recebê-la, então o tick registrado no log é o da tecla, não o do quadro em
+// que o navegador conseguiu entregá-la.
 const input = createInput(kbd, {
   onText(text, t) {
     if (screen !== 'playing') return;
+    advance(t);
     guard.chars(text, t);
     for (const ch of text) sim.input(ch);
   },
   onKeyDown: (e) => screen === 'playing' && guard.keydown(e),
   onKeyUp: (e) => screen === 'playing' && guard.keyup(e),
-  onEscape() {
+  onEscape(t) {
     if (screen !== 'playing') return;
+    advance(t);
     if (sim.target) sim.input(RELEASE);
     else pause();
   },
-  onRelease: () => screen === 'playing' && sim.input(RELEASE),
+  onRelease(t) {
+    if (screen !== 'playing') return;
+    advance(t);
+    sim.input(RELEASE);
+  },
   onPaste: () => screen === 'playing' && guard.paste(),
   onUntrusted: () => screen === 'playing' && guard.untrusted(),
   onBlur: () => pause(),
@@ -545,15 +563,32 @@ function playSounds(events) {
   }
 }
 
+// Segundos desde a última vez que o relógio foi contado, no máximo `cap`.
+// Uma hora que já passou (tecla apertada antes do último quadro e entregue
+// depois) conta zero: o tempo do jogo não volta.
+function elapsed(t, cap) {
+  const at = Math.min(t, performance.now());
+  if (!(at > last)) return 0;
+  const dt = Math.min(cap, (at - last) / 1000);
+  last = at;
+  return dt;
+}
+
+// Leva a simulação até o instante t. Ela anda pelo relógio, não pela contagem
+// de quadros, e é chamada a cada quadro e a cada tecla: em máquina lenta o
+// jogo desenha menos vezes, mas não fica mais devagar que o relógio do
+// servidor nem junta no mesmo tick as teclas que chegaram entre dois quadros.
+function advance(t) {
+  acc += elapsed(t, CATCH_UP);
+  while (acc >= STEP) {
+    sim.step();
+    acc -= STEP;
+  }
+}
+
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
   if (screen === 'playing' || screen === 'ending') {
-    acc += dt;
-    while (acc >= STEP) {
-      sim.step();
-      acc -= STEP;
-    }
+    advance(now);
     if (ticket && screen === 'playing' && sim.tick >= checkpoint.next) sendCheckpoint();
     const events = sim.events.splice(0);
     playSounds(events);
@@ -565,9 +600,10 @@ function frame(now) {
     }
     if (screen === 'ending' && now >= endAt) finish();
   } else if (screen === 'paused') {
+    elapsed(now, 0);
     view.draw(sim, now);
   } else {
-    acc += dt;
+    acc += elapsed(now, 0.1);
     while (acc >= STEP) {
       stepDemo(demo);
       acc -= STEP;

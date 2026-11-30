@@ -19,6 +19,26 @@ const TWIN_MIN_KEYS = 20;
 // Pontos de controle: no máximo um a cada 3 s, e o bastante para uma hora de jogo.
 const CHECKPOINT = { minGapMs: 3000, max: 600, maxEntries: 5000 };
 
+// O relatório do navegador. No julgamento entram só o veredito e a marca de
+// revisão, e só para agravar. Os sinais e as métricas ficam guardados para
+// quem revisa e para a calibração; como vêm do cliente, passam por um filtro
+// antes: texto curto e sem caractere de controle, número finito.
+const VERDICTS = ['human', 'suspect', 'bot'];
+const plain = (x) => x.replace(/[^\p{L}\p{N} ,.:()/-]/gu, '').slice(0, 80);
+function clientReport(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sinais = Array.isArray(raw.signals) ? raw.signals.slice(0, 20).filter((x) => typeof x === 'string').map(plain) : [];
+  const metricas = {};
+  if (raw.metrics && typeof raw.metrics === 'object') {
+    for (const [key, value] of Object.entries(raw.metrics).slice(0, 30)) {
+      if (!/^[A-Za-z]{1,30}$/.test(key)) continue;
+      if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) metricas[key] = value;
+      else if (typeof value === 'string') metricas[key] = plain(value);
+    }
+  }
+  return { verdict: VERDICTS.includes(raw.verdict) ? raw.verdict : null, review: raw.review === true, sinais, metricas };
+}
+
 const dailySeed = (day) => db.dailySeed(day, randomInt(0, 2 ** 32));
 
 function requireUser(req) {
@@ -88,7 +108,7 @@ export async function submitRun(req, res, id) {
     return json(res, 200, { status: 'rejected', reason: 'o jogo foi atualizado; recarregue a página e jogue de novo' });
   }
 
-  const client = body.client && typeof body.client === 'object' ? { verdict: body.client.verdict } : null;
+  const client = clientReport(body.client);
   const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client, history: db.paceHistory(user.id), checkpoints: db.checkpoints(id), issuedAt: run.issued_at });
   if (!verdict.ok) {
     db.finishRun(id, 'rejected', null, { error: verdict.error }, null);
@@ -97,6 +117,7 @@ export async function submitRun(req, res, id) {
 
   let status = STATUS[verdict.verdict];
   const flags = { hard: verdict.hard, soft: verdict.soft, metrics: verdict.metrics };
+  if (client) flags.client = { veredito: client.verdict, sinais: client.sinais, metricas: client.metricas };
   const log = JSON.stringify(body.log);
   const logHash = createHash('sha256').update(log).digest('hex');
   // No desafio a seed é a mesma para todos, então o log de um jogador serve

@@ -1,31 +1,35 @@
 // Captura de teclado por um <input> invisível. Ler o texto pelo evento
 // `input` (e não por keydown) faz teclas mortas funcionarem: em ABNT2 e
 // US-Internacional, aspas, til e circunflexo só viram caractere na tecla
-// seguinte. keydown/keyup ficam só para a telemetria anti-bot.
+// seguinte. keydown/keyup ficam para a telemetria anti-bot e para a hora da
+// tecla: o texto é entregue com o instante em que a tecla foi apertada, que
+// em máquina lenta é bem antes de o navegador conseguir despachar o evento.
 
 const TEXT_INPUT = /^(insertText|insertCompositionText|insertFromComposition|deleteCompositionText)$/;
 
 export function createInput(el, h) {
   let composing = false;
+  let keyAt = null; // hora da última tecla apertada que ainda não virou texto
 
-  const flush = () => {
+  const flush = (t) => {
     const text = el.value;
     if (!text) return;
     el.value = '';
-    h.onText(text, performance.now());
+    h.onText(text, t);
   };
 
   el.addEventListener('keydown', (e) => {
     h.onKeyDown(e);
+    if (e.isTrusted) keyAt = e.timeStamp;
     if (e.isComposing) return;
     if (e.key === 'Escape') {
       // Sem isto o mesmo toque sobe até o document e desfaz a pausa.
       e.stopPropagation();
       e.preventDefault();
-      h.onEscape();
+      h.onEscape(e.timeStamp);
     } else if (e.key === 'Backspace') {
       e.preventDefault();
-      h.onRelease();
+      h.onRelease(e.timeStamp);
     } else if (e.key === 'Tab' || e.key === 'Enter') {
       e.preventDefault();
     }
@@ -49,7 +53,7 @@ export function createInput(el, h) {
   });
   el.addEventListener('compositionend', () => {
     composing = false;
-    setTimeout(flush, 0);
+    setTimeout(() => flush(performance.now()), 0);
   });
   el.addEventListener('input', (e) => {
     if (!e.isTrusted) {
@@ -58,7 +62,9 @@ export function createInput(el, h) {
       return;
     }
     if (composing || e.isComposing) return;
-    flush();
+    // Teclado virtual e ditado mandam texto sem keydown: vale a hora do evento.
+    flush(keyAt !== null && e.timeStamp - keyAt < 1000 ? keyAt : e.timeStamp);
+    keyAt = null;
   });
   el.addEventListener('blur', () => h.onBlur());
 
@@ -67,6 +73,7 @@ export function createInput(el, h) {
     reset: () => {
       el.value = '';
       composing = false;
+      keyAt = null;
     },
   };
 }

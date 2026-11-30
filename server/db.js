@@ -51,8 +51,9 @@ sql.exec(`
 //   day      - 'AAAA-MM-DD' nas partidas do desafio, NULL nas outras
 //   log_hash - SHA-256 do log, para achar a mesma partida enviada por duas contas
 //   sim      - versão da simulação que refez a partida; só ela reproduz o log
+//   reviewed_at - quando a revisão manual decidiu a partida; NULL se foi o juiz
 const columns = sql.prepare('PRAGMA table_info(runs)').all().map((c) => c.name);
-for (const [name, type] of [['day', 'TEXT'], ['log_hash', 'TEXT'], ['sim', 'INTEGER']]) if (!columns.includes(name)) sql.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
+for (const [name, type] of [['day', 'TEXT'], ['log_hash', 'TEXT'], ['sim', 'INTEGER'], ['reviewed_at', 'INTEGER']]) if (!columns.includes(name)) sql.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
 sql.exec(`
   CREATE INDEX IF NOT EXISTS runs_day ON runs (day, status, score DESC);
   CREATE INDEX IF NOT EXISTS runs_twin ON runs (day, log_hash);
@@ -78,7 +79,7 @@ const q = {
     SELECT u.handle FROM runs r JOIN users u ON u.id = r.user_id
     WHERE r.day = ? AND r.log_hash = ? AND r.user_id != ? AND r.status IN ('accepted', 'review')
     ORDER BY r.submitted_at ASC LIMIT 1`),
-  setStatus: sql.prepare('UPDATE runs SET status = ? WHERE id = ?'),
+  setStatus: sql.prepare('UPDATE runs SET status = ?, reviewed_at = ? WHERE id = ?'),
   // Melhor partida aceita de cada jogador. O dia é NULL fora do desafio, e
   // "day IS ?" compara certo nos dois casos.
   top: sql.prepare(`
@@ -101,6 +102,13 @@ const q = {
   recent: sql.prepare(`
     SELECT r.id, u.handle, r.mode, r.day, r.status, r.score, r.wpm, r.flags
     FROM runs r JOIN users u ON u.id = r.user_id WHERE r.flags IS NOT NULL AND r.score IS NOT NULL ORDER BY r.submitted_at DESC LIMIT ?`),
+  // as últimas partidas julgadas que ainda têm o log, da mais antiga para a mais nova
+  judged: sql.prepare(`
+    SELECT * FROM (
+      SELECT id, user_id, mode, seed, issued_at, submitted_at, status, ticks, log, sim, flags, reviewed_at FROM runs
+      WHERE log IS NOT NULL AND score IS NOT NULL AND status IN ('accepted', 'review', 'rejected')
+      ORDER BY submitted_at DESC LIMIT ?)
+    ORDER BY submitted_at ASC`),
   pending: sql.prepare(`
     SELECT r.id, u.handle, r.mode, r.day, r.score, r.wpm, r.accuracy, r.flags, r.submitted_at
     FROM runs r JOIN users u ON u.id = r.user_id WHERE r.status = 'review' ORDER BY r.score DESC`),
@@ -127,7 +135,7 @@ export const db = {
   },
   // @ de outro jogador com o mesmo log no mesmo dia do desafio, ou null.
   twin: (day, logHash, userId) => q.twin.get(day, logHash, userId)?.handle || null,
-  setStatus: (id, status) => q.setStatus.run(status, id).changes === 1,
+  setStatus: (id, status) => q.setStatus.run(status, Date.now(), id).changes === 1,
   top: (mode, day = null, limit = 50) => q.top.all(mode, day, limit),
   // { position, score } da melhor partida do jogador, ou null se não tem.
   standing(userId, mode, day = null) {
@@ -140,6 +148,7 @@ export const db = {
   lastCheckpoint: (runId) => q.lastCheckpoint.get(runId) || null,
   addCheckpoint: (runId, c) => q.addCheckpoint.run(runId, c.seq, c.tick, c.count, c.hash, c.at),
   recent: (limit = 30) => q.recent.all(limit),
+  judged: (limit) => q.judged.all(limit),
   // Ritmo (caracteres por segundo) das últimas partidas aceitas da conta.
   paceHistory(userId, limit = 10) {
     return q.recentFlags
