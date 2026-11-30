@@ -17,6 +17,13 @@
   box-sizing: border-box;
 }
 
+/* O atributo hidden some com o elemento, qualquer que seja o display dele.
+   Sem isto, a regra do navegador perde para "button { display: flex }" e um
+   botão marcado como oculto continua na tela. */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   height: 100%;
@@ -71,10 +78,6 @@ body {
   padding: 1.5rem clamp(1.25rem, 6vw, 6rem);
   overflow-y: auto;
   background: linear-gradient(90deg, rgb(21 20 51 / 97%) 0, rgb(21 20 51 / 90%) 32rem, rgb(21 20 51 / 12%) 100%);
-}
-
-.overlay[hidden] {
-  display: none;
 }
 
 /* Telas largas cobrem o jogo inteiro: o texto não pode ficar sobre os bugs. */
@@ -218,10 +221,6 @@ button:disabled {
   grid-template-columns: 1fr auto;
   align-items: end;
   gap: 0.7rem;
-}
-
-.account-row[hidden] {
-  display: none;
 }
 
 .account-row button:not(.quiet) {
