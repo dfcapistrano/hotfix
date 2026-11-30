@@ -3,7 +3,6 @@ import { STAGES } from './content.js';
 import { createRenderer } from './render.js';
 import { createInput } from './input.js';
 import { createAntiCheat, mountDecoys } from './anticheat.js';
-import { judgeRun } from './logcheck.js';
 import { createAudio } from './audio.js';
 import { store } from './storage.js';
 import { api } from './api.js';
@@ -16,7 +15,6 @@ import { drawCard, copyCard, downloadCard } from './card.js';
 const $ = (id) => document.getElementById(id);
 const STEP = 1 / TICK_RATE;
 const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito', daily: 'Desafio do dia', practice: 'Treino' };
-const SEVERITY = { human: 0, suspect: 1, bot: 2 };
 const VERDICT = {
   human: { mark: '', text: 'Digitação verificada como humana.' },
   suspect: { mark: 'em revisão', text: 'O ritmo das teclas fugiu do padrão humano nesta partida.' },
@@ -216,13 +214,10 @@ async function submitGlobal(run, log, ticks, check) {
 
 function finish() {
   const r = sim.summary();
-  // Dois olhares: o que o navegador viu no teclado e a mesma análise do log
-  // que o servidor faz. Vale o pior dos dois.
-  const seen = guard.report();
+  // Aqui só entra o que o navegador viu no teclado. A análise do log, que é
+  // a que decide o ranking global, roda só no servidor.
+  const check = guard.report();
   const practice = mode === 'practice';
-  const judged = practice ? { ok: false } : judgeRun({ mode: simMode(mode), seed: sim.seed, log: sim.log, ticks: sim.tick, elapsedMs: (sim.tick * 1000) / TICK_RATE });
-  const worse = judged.ok && SEVERITY[judged.verdict] > SEVERITY[seen.verdict];
-  const check = worse ? { ...judged, hard: [...seen.hard, ...judged.hard], soft: [...seen.soft, ...judged.soft], browser: seen.metrics } : seen;
   const name = account?.user ? `@${account.user.handle}` : store.name || 'anônimo';
   // Partida com automação confirmada não entra no ranking; suspeita entra marcada.
   const banned = check.verdict === 'bot';
@@ -248,7 +243,7 @@ function finish() {
   $('result-check').dataset.verdict = check.verdict;
   $('result-debug').hidden = !CONFIG.debug;
   if (CONFIG.debug) $('result-debug').textContent = JSON.stringify(check, null, 1);
-  submitGlobal(ticket, sim.log, sim.tick, seen);
+  submitGlobal(ticket, sim.log, sim.tick, check);
 
   const url = CONFIG.siteUrl || location.origin + location.pathname;
   const text = practice

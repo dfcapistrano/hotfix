@@ -5,9 +5,10 @@
 //      digita uma isca não estava olhando para o canvas;
 //   3. armadilhas do próprio jogo (comandos em vermelho), contadas pela simulação.
 //
-// Nada aqui é à prova de quem controla o navegador. O relatório serve para
-// marcar partidas para revisão; a palavra final deve ser do servidor, que
-// refaz a partida com sim.js e roda esta mesma análise sobre a telemetria.
+// Nada aqui é à prova de quem controla o navegador. O relatório marca a
+// partida no ranking deste navegador e vai ao servidor só como agravante: a
+// palavra final é dele, que refaz a partida com sim.js e julga o próprio log
+// com critérios que não são enviados ao navegador.
 
 import { DECOYS, CANARY } from './content.js';
 

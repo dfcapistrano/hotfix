@@ -6,7 +6,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { currentUser } from './auth.js';
 import { HttpError, json, readJson } from './util.js';
-import { judgeRun } from '../src/logcheck.js';
+import { judgeRun } from './judge.js';
 import { dayKey, msToReset, simMode } from '../src/daily.js';
 import { SIM_VERSION } from '../src/sim.js';
 
@@ -53,7 +53,7 @@ export async function submitRun(req, res, id) {
   }
 
   const client = body.client && typeof body.client === 'object' ? { verdict: body.client.verdict } : null;
-  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client });
+  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client, history: db.paceHistory(user.id) });
   if (!verdict.ok) {
     db.finishRun(id, 'rejected', null, { error: verdict.error }, null);
     return json(res, 200, { status: 'rejected', reason: verdict.error });

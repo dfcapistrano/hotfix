@@ -81,6 +81,11 @@ const q = {
     SELECT COUNT(*) AS n FROM (
       SELECT user_id FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted' GROUP BY user_id HAVING MAX(score) > ?)`),
   players: sql.prepare("SELECT COUNT(DISTINCT user_id) AS n FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted'"),
+  // sinais guardados das últimas partidas aceitas de uma conta
+  recentFlags: sql.prepare("SELECT flags FROM runs WHERE user_id = ? AND status = 'accepted' AND flags IS NOT NULL ORDER BY submitted_at DESC LIMIT ?"),
+  recent: sql.prepare(`
+    SELECT r.id, u.handle, r.mode, r.day, r.status, r.score, r.wpm, r.flags
+    FROM runs r JOIN users u ON u.id = r.user_id WHERE r.flags IS NOT NULL AND r.score IS NOT NULL ORDER BY r.submitted_at DESC LIMIT ?`),
   pending: sql.prepare(`
     SELECT r.id, u.handle, r.mode, r.day, r.score, r.wpm, r.accuracy, r.flags, r.submitted_at
     FROM runs r JOIN users u ON u.id = r.user_id WHERE r.status = 'review' ORDER BY r.score DESC`),
@@ -116,4 +121,12 @@ export const db = {
   },
   players: (mode, day = null) => q.players.get(mode, day).n,
   pending: () => q.pending.all(),
+  recent: (limit = 30) => q.recent.all(limit),
+  // Ritmo (caracteres por segundo) das últimas partidas aceitas da conta.
+  paceHistory(userId, limit = 10) {
+    return q.recentFlags
+      .all(userId, limit)
+      .map((r) => JSON.parse(r.flags).metrics?.ritmoCps)
+      .filter((x) => Number.isFinite(x));
+  },
 };
