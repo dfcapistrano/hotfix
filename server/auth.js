@@ -16,13 +16,13 @@ const SESSION_DAYS = 30;
 export const loginMode = CLIENT_ID && CLIENT_SECRET ? 'x' : !PROD && process.env.HOTFIX_DEV_LOGIN === '1' ? 'dev' : 'off';
 
 export function currentUser(req) {
-  const session = unsign(cookies(req).hotfix_session);
-  return session ? db.userById(session.uid) : null;
+  const session = unsign('session', cookies(req).hotfix_session);
+  return Number.isInteger(session?.uid) ? db.userById(session.uid) : null;
 }
 
 function openSession(res, user) {
   const age = SESSION_DAYS * 86400;
-  setCookie(res, 'hotfix_session', sign({ uid: user.id }, age), age);
+  setCookie(res, 'hotfix_session', sign('session', { uid: user.id }, age), age);
 }
 
 export function startLogin(req, res) {
@@ -30,7 +30,7 @@ export function startLogin(req, res) {
   const state = randomBytes(16).toString('base64url');
   const verifier = randomBytes(48).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
-  setCookie(res, 'hotfix_oauth', sign({ state, verifier }, 600), 600);
+  setCookie(res, 'hotfix_oauth', sign('oauth', { state, verifier }, 600), 600);
   const params = { response_type: 'code', client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, scope: 'tweet.read users.read', state, code_challenge: challenge, code_challenge_method: 'S256' };
   const query = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   redirect(res, `https://x.com/i/oauth2/authorize?${query}`);
@@ -38,7 +38,7 @@ export function startLogin(req, res) {
 
 export async function finishLogin(req, res, query) {
   if (loginMode !== 'x') throw new HttpError(404, 'login pelo X não configurado');
-  const saved = unsign(cookies(req).hotfix_oauth);
+  const saved = unsign('oauth', cookies(req).hotfix_oauth);
   setCookie(res, 'hotfix_oauth', '', 0);
   const code = query.get('code');
   if (!saved || !code || query.get('state') !== saved.state) return redirect(res, '/?login=erro');

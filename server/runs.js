@@ -6,7 +6,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { currentUser } from './auth.js';
 import { HttpError, json, readJson } from './util.js';
-import { LIMITS, chainHash, judgeRun } from './judge.js';
+import { LIMITS, chainHash, judgeRun, tooFast } from './judge.js';
 import { dayKey, msToReset, simMode } from '../src/daily.js';
 import { SIM_VERSION, TICK_RATE } from '../src/sim.js';
 
@@ -39,7 +39,27 @@ function clientReport(raw) {
   return { verdict: VERDICTS.includes(raw.verdict) ? raw.verdict : null, review: raw.review === true, sinais, metricas };
 }
 
-const dailySeed = (day) => db.dailySeed(day, randomInt(0, 2 ** 32));
+// A seed do dia não muda depois de sorteada: só o primeiro pedido vai ao banco.
+let today = { day: null, seed: 0 };
+function dailySeed(day) {
+  if (today.day !== day) today = { day, seed: db.dailySeed(day, randomInt(0, 2 ** 32)) };
+  return today.seed;
+}
+
+// O que é igual para todo mundo (as linhas do ranking, quantos jogaram hoje)
+// fica uns segundos na memória. Estas rotas não pedem login: sem isto, cada
+// visita ao menu ou ao ranking vira uma agregação no banco.
+const CACHE_MS = 5000;
+const cache = new Map();
+function cached(key, load) {
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.until > now) return hit.value;
+  for (const [k, v] of cache) if (v.until <= now) cache.delete(k);
+  const value = load();
+  cache.set(key, { value, until: now + CACHE_MS });
+  return value;
+}
 
 function requireUser(req) {
   const user = currentUser(req);
@@ -108,8 +128,18 @@ export async function submitRun(req, res, id) {
     return json(res, 200, { status: 'rejected', reason: 'o jogo foi atualizado; recarregue a página e jogue de novo' });
   }
 
+  // Antes de refazer a partida: quem diz ter jogado mais tempo do que passou
+  // no relógio é recusado sem simulação e sem log guardado. Junto com o teto
+  // de teclas por duração (judge.js), isso amarra o que cada conta consegue
+  // gravar no banco ao tempo de relógio que ela gasta.
+  const elapsedMs = Date.now() - run.issued_at;
+  if (Number.isInteger(body.ticks) && tooFast(body.ticks, elapsedMs)) {
+    db.finishRun(id, 'rejected', null, { error: 'partida mais rápida que o relógio' }, null);
+    return json(res, 200, { status: 'rejected', reason: 'partida mais rápida que o relógio' });
+  }
+
   const client = clientReport(body.client);
-  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client, history: db.paceHistory(user.id), checkpoints: db.checkpoints(id), issuedAt: run.issued_at });
+  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs, client, history: db.paceHistory(user.id), checkpoints: db.checkpoints(id), issuedAt: run.issued_at });
   if (!verdict.ok) {
     db.finishRun(id, 'rejected', null, { error: verdict.error }, null);
     return json(res, 200, { status: 'rejected', reason: verdict.error });
@@ -128,6 +158,8 @@ export async function submitRun(req, res, id) {
     if (status === 'accepted') status = 'review';
   }
   if (!db.finishRun(id, status, verdict.summary, flags, log, logHash, SIM_VERSION)) throw new HttpError(409, 'partida já encerrada');
+  // Quem acabou de entrar no ranking tem de se ver nele no pedido seguinte.
+  if (status === 'accepted') cache.clear();
   json(res, 200, {
     status,
     score: verdict.summary.score,
@@ -145,7 +177,7 @@ export function daily(req, res) {
     day,
     seed: dailySeed(day),
     resetsIn: msToReset(now),
-    players: db.players('daily', day),
+    players: cached(`players:${day}`, () => db.players('daily', day)),
     you: user ? db.standing(user.id, 'daily', day) : null,
   });
 }
@@ -157,7 +189,7 @@ export function leaderboard(req, res, query) {
   json(res, 200, {
     mode,
     day,
-    rows: db.top(mode, day).map((r) => ({ handle: r.handle, name: r.name, score: r.score, wpm: r.wpm, stage: r.stage, won: !!r.won })),
+    rows: cached(`top:${mode}:${day}`, () => db.top(mode, day).map((r) => ({ handle: r.handle, name: r.name, score: r.score, wpm: r.wpm, stage: r.stage, won: !!r.won }))),
     you: user ? db.standing(user.id, mode, day) : null,
   });
 }

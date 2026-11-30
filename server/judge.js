@@ -12,8 +12,16 @@ import { createHash } from 'node:crypto';
 import { runLog, RELEASE, TICK_RATE, CHECKPOINT_TICKS } from '../src/sim.js';
 import { DECOYS, CANARY } from '../src/content.js';
 
-export const LIMITS = { maxTicks: TICK_RATE * 3600, maxLog: 120000 };
+// keysBase + keysPerSecond por segundo de partida é o teto de teclas do log.
+// Fica bem acima do que qualquer pessoa digita (o juiz recusa 18 por segundo
+// sustentados) e existe para o tamanho do log guardado depender da duração
+// da partida: sem ele, uma partida de meio minuto carregava 120 mil teclas.
+export const LIMITS = { maxTicks: TICK_RATE * 3600, maxLog: 120000, keysBase: 200, keysPerSecond: 30 };
 const MS = 1000 / TICK_RATE;
+
+// A simulação anda a 60 ticks/s: `ticks` de partida não cabem em menos tempo
+// de relógio que isso (com folga para a rede e para o arredondamento).
+export const tooFast = (ticks, elapsedMs) => elapsedMs < ticks * MS * 0.97 - 2000;
 
 export const DEFAULTS = {
   cvHard: 0.12, // variação do ritmo abaixo disto é metrônomo
@@ -183,6 +191,7 @@ export function shapeError({ mode, log, ticks }) {
   if (mode !== 'campaign' && mode !== 'endless') return 'modo inválido';
   if (!Number.isInteger(ticks) || ticks < 1 || ticks > LIMITS.maxTicks) return 'duração inválida';
   if (!Array.isArray(log) || log.length > LIMITS.maxLog) return 'log inválido';
+  if (log.length > LIMITS.keysBase + (ticks / TICK_RATE) * LIMITS.keysPerSecond) return 'teclas demais para a duração da partida';
   let prev = 0;
   for (const entry of log) {
     if (!Array.isArray(entry) || entry.length !== 2) return 'log inválido';
@@ -314,7 +323,7 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   // 1. relógio: a simulação anda a 60 ticks/s, então a partida não pode ter
   //    durado menos que o tempo real desde a entrega da seed.
   const needMs = summary.ticks * MS;
-  if (elapsedMs < needMs * 0.97 - 2000) hard.push('partida mais rápida que o relógio');
+  if (tooFast(summary.ticks, elapsedMs)) hard.push('partida mais rápida que o relógio');
   if (elapsedMs > needMs * 1.25 + 180000) soft.push('pausas longas');
 
   // 2. ritmo de digitação

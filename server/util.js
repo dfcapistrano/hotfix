@@ -5,6 +5,9 @@ export const PORT = Number(env.PORT) || 5173;
 export const PROD = env.NODE_ENV === 'production';
 export const PUBLIC_URL = (env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const SECURE = PUBLIC_URL.startsWith('https://');
+// Quantas partidas (as mais novas) ficam com o log de teclas guardado; 0 guarda todos.
+const keep = Number(env.LOG_KEEP ?? 20000);
+export const LOG_KEEP = Number.isInteger(keep) && keep >= 0 ? keep : 20000;
 
 let secret = env.SESSION_SECRET;
 if (!secret) {
@@ -22,12 +25,14 @@ export class HttpError extends Error {
 
 const mac = (body) => createHmac('sha256', secret).update(body).digest('base64url');
 
-// Valor assinado com validade, para cookies de sessão e do fluxo OAuth.
-export function sign(payload, maxAgeSec) {
-  const body = Buffer.from(JSON.stringify({ ...payload, exp: Date.now() + maxAgeSec * 1000 })).toString('base64url');
+// Valor assinado com validade, para cookies de sessão e do fluxo OAuth. `typ`
+// diz para que o valor serve ('session', 'oauth'): os dois saem do mesmo
+// segredo, e um não pode ser aceito no lugar do outro.
+export function sign(typ, payload, maxAgeSec) {
+  const body = Buffer.from(JSON.stringify({ ...payload, typ, exp: Date.now() + maxAgeSec * 1000 })).toString('base64url');
   return `${body}.${mac(body)}`;
 }
-export function unsign(token) {
+export function unsign(typ, token) {
   if (typeof token !== 'string') return null;
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
@@ -36,7 +41,11 @@ export function unsign(token) {
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString());
-    return payload.exp > Date.now() ? payload : null;
+    if (!payload || typeof payload !== 'object') return null;
+    // Sessão aberta antes de existir `typ` vale até expirar (no máximo 30
+    // dias depois desta mudança); a partir daí este desvio pode sair.
+    const legacy = typ === 'session' && payload.typ === undefined;
+    return (payload.typ === typ || legacy) && payload.exp > Date.now() ? payload : null;
   } catch {
     return null;
   }
@@ -72,9 +81,13 @@ export async function readJson(req, limit = 1_500_000) {
     if (size > limit) throw new HttpError(413, 'corpo grande demais');
     chunks.push(chunk);
   }
+  let data;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    data = JSON.parse(Buffer.concat(chunks).toString() || '{}');
   } catch {
     throw new HttpError(400, 'JSON inválido');
   }
+  // Toda rota espera um objeto: null, número ou lista viravam erro interno.
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new HttpError(400, 'JSON inválido');
+  return data;
 }

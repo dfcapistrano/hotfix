@@ -79,6 +79,7 @@ Copie `.env.example` para `.env`. As que o código lê:
 | `SESSION_SECRET` | Assina cookies. Obrigatório em produção |
 | `DB_PATH` | Arquivo SQLite (padrão `data/hotfix.db`) |
 | `JUDGE_TUNING` | JSON com limiares de `server/judge.js` |
+| `LOG_KEEP` | Quantas partidas, as mais novas, ficam com o log de teclas (padrão **20000**; `0` guarda todos) |
 | `NODE_ENV` | `production` exige `SESSION_SECRET` e desliga o login de teste |
 | `HOTFIX_DEV_LOGIN` | `1` liga login de teste. Ignorado quando `X_CLIENT_ID` e `X_CLIENT_SECRET` estão definidos, ou em produção |
 
@@ -100,6 +101,13 @@ Rotas em `server/index.js`:
 | `POST` | `/api/runs/:id/checkpoint` | Ponto de controle a cada **10 s** de jogo |
 
 Arquivos públicos: `/`, `/index.html`, `/styles.css` e `/src/*.js`. `server/`, `.env` e `data/` não são servidos.
+
+## Limites e faxina do banco
+
+- O envio é recusado antes de a partida ser refeita, e sem guardar o log, se os ticks informados não cabem no tempo de relógio desde a emissão (`tooFast` em `server/judge.js`).
+- O log aceita no máximo **200** teclas mais **30** por segundo de partida (`LIMITS` em `server/judge.js`).
+- Ao subir e de hora em hora (`db.purge` em `server/db.js`): partidas emitidas e nunca enviadas há mais de **24 h** são removidas, e só as `LOG_KEEP` partidas mais novas ficam com o log de teclas. Placar e sinais continuam; partida aguardando revisão nunca perde o log.
+- As linhas do ranking e o número de jogadores do dia ficam **5 s** em cache na memória (`server/runs.js`).
 
 ## Modo estático
 
