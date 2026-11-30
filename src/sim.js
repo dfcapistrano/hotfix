@@ -3,7 +3,7 @@
 // dá um efeito) e, na campanha, um chefe de várias linhas no fim de cada fase.
 // Avança em passos fixos de 1/60 s e registra cada tecla com o tick em que
 // chegou. Com (modo, seed, log) qualquer máquina refaz a partida e chega ao
-// mesmo placar; é isso que o servidor usará para validar o ranking global.
+// mesmo placar; é isso que o servidor usa para validar o ranking global.
 
 import { makeRng } from './rng.js';
 import { STAGES, TRAPS, BOONS } from './content.js';
