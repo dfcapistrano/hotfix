@@ -313,6 +313,26 @@ button.quiet {
   text-underline-offset: 3px;
 }
 
+/* Patrocínio: uma linha com o peso de uma nota, sem caixa nem imagem. */
+.sponsor {
+  margin: 0.9rem 0 0;
+  font-size: 0.8rem;
+  color: var(--dim);
+}
+
+.actions + .sponsor {
+  margin-top: -0.5rem;
+}
+
+.sponsor a {
+  color: var(--paper);
+  text-underline-offset: 3px;
+}
+
+.sponsor a:hover {
+  color: var(--amber);
+}
+
 .touch-note {
   display: none;
   padding: 0.75rem 1rem;
