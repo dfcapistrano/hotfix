@@ -1,11 +1,17 @@
-// Detecção de automação no cliente. Quatro frentes:
+// Detecção de automação no cliente. Cinco frentes:
 //   1. dinâmica de digitação: gente tem ritmo irregular, segura a tecla por um
 //      tempo variável e aperta a próxima antes de soltar a anterior;
 //   2. iscas: textos que só existem no DOM / árvore de acessibilidade. Quem
 //      digita uma isca não estava olhando para o canvas;
 //   3. armadilhas do próprio jogo (comandos em vermelho), contadas pela simulação;
 //   4. o ambiente: funções do canvas e do relógio trocadas por um script, e
-//      leitura dos pixels do jogo pela própria página.
+//      leitura dos pixels do jogo pela própria página;
+//   5. teclas injetadas pelo sistema operacional. Um bot que captura a tela
+//      por fora do navegador é invisível para a página, mas também precisa
+//      digitar por fora, e a tecla fabricada chega diferente da de um
+//      teclado: sem código físico, maiúscula sem Shift, Shift no mesmo
+//      milissegundo da letra, apertada e solta no mesmo instante. Esse bot
+//      não alcança a página, então não tem como apagar o que ela anotou.
 //
 // Nada aqui é à prova de quem controla o navegador. O relatório marca a
 // partida no ranking deste navegador e vai ao servidor só como agravante: a
@@ -22,6 +28,15 @@ const std = (a) => {
   const m = mean(a);
   return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1));
 };
+const median = (a) => {
+  if (!a.length) return null;
+  const s = [...a].sort((x, y) => x - y);
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+const SHIFT = new Set(['ShiftLeft', 'ShiftRight']);
+// Celular e tablet: o teclado virtual manda teclas sem código físico e sem
+// Shift, e isso não é sinal de nada.
+const virtualKeyboard = () => !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 
 // Funções que um bot costuma trocar para ler o que o jogo desenha (canvas) ou
 // para atrasar o jogo (relógio). Extensões de privacidade também trocam
@@ -89,7 +104,10 @@ export function createAntiCheat(env = null) {
   const readsAtStart = env ? env.reads() : 0;
   const patchedAtStart = tampered();
   const downAt = new Map();
-  const d = { keyTimes: [], dwell: [], rollover: 0, keydowns: 0, untrusted: 0, pastes: 0, bursts: 0, chars: 0, charTimes: [], locks: [], trapsTyped: 0, decoy: 0, canary: 0 };
+  const d = { keyTimes: [], dwell: [], rollover: 0, keydowns: 0, untrusted: 0, pastes: 0, bursts: 0, chars: 0, charTimes: [], locks: [], trapsTyped: 0, decoy: 0, canary: 0, noCode: 0, bareUpper: 0, shiftLead: [] };
+  const byCode = new Map(); // caracteres diferentes que cada tecla física produziu
+  const touch = virtualKeyboard();
+  let shiftAt = null; // hora do Shift que ainda não foi usado por uma tecla
   let buffer = '';
 
   return {
@@ -98,7 +116,18 @@ export function createAntiCheat(env = null) {
         d.untrusted++;
         return;
       }
-      if (e.repeat || MODIFIERS.has(e.code)) return;
+      if (e.repeat) return;
+      if (SHIFT.has(e.code)) shiftAt = e.timeStamp;
+      if (MODIFIERS.has(e.code)) return;
+      // Rastro de tecla fabricada. Só conta tecla que produz um caractere.
+      if (!touch && typeof e.key === 'string' && [...e.key].length === 1) {
+        if (!e.code) d.noCode++;
+        else byCode.set(e.code, (byCode.get(e.code) || new Set()).add(e.key));
+        if (/^[A-Z]$/.test(e.key) && !e.shiftKey && !e.getModifierState?.('CapsLock')) d.bareUpper++;
+        // Só a primeira tecla depois de cada Shift: segurá-lo por várias é normal.
+        if (e.shiftKey && shiftAt !== null) d.shiftLead.push(e.timeStamp - shiftAt);
+        shiftAt = null;
+      }
       for (const [code, t] of downAt) if (e.timeStamp - t > 2000) downAt.delete(code);
       if (downAt.size > 0) d.rollover++;
       downAt.set(e.code, e.timeStamp);
@@ -154,9 +183,16 @@ export function createAntiCheat(env = null) {
       const n = d.keydowns;
       const patched = [...new Set([...patchedAtStart, ...tampered()])];
       const reads = env ? env.reads() - readsAtStart : 0;
+      // Navegador que arredonda o relógio (proteção contra rastreamento) junta
+      // horas diferentes no mesmo valor; aí as medidas em milissegundos não valem.
+      const coarse = d.keyTimes.length >= 60 && new Set(d.keyTimes.map((t) => Math.round(t) % 100)).size < 12;
+      const dwellMid = median(d.dwell);
+      const leadMid = median(d.shiftLead);
+      const perCode = Math.max(0, ...[...byCode.values()].map((set) => set.size));
 
       const hard = [];
       const soft = [];
+      const review = []; // sinais novos: um só já marca a partida, nenhum recusa
       if (d.canary) hard.push('digitou a isca para agentes');
       if (d.decoy) hard.push('digitou uma isca que não aparece na tela');
       if (d.untrusted >= 3) hard.push('eventos de teclado sintéticos');
@@ -177,17 +213,32 @@ export function createAntiCheat(env = null) {
       if (patched.length) soft.push('funções do navegador trocadas por um script');
       if (reads >= 5 && reads < 60) soft.push('leitura dos pixels do jogo');
 
-      const verdict = hard.length ? 'bot' : soft.length >= 2 ? 'suspect' : 'human';
+      // Teclas injetadas pelo sistema operacional (ver o item 5 lá em cima).
+      if (d.noCode >= 5) review.push('caracteres sem tecla física');
+      if (d.bareUpper >= 3) review.push('maiúsculas sem Shift');
+      // Uma tecla dá no máximo quatro caracteres (pura, Shift, AltGr e os dois juntos).
+      if (perCode >= 6) review.push('uma só tecla produzindo vários caracteres');
+      if (!coarse && d.shiftLead.length >= 12 && d.shiftLead.filter((x) => x < 10).length >= d.shiftLead.length * 0.8) review.push('Shift no mesmo instante que a tecla');
+      if (!coarse && d.dwell.length >= 60 && dwellMid < 20) review.push('teclas apertadas e soltas no mesmo instante');
+
+      const verdict = hard.length ? 'bot' : soft.length >= 2 || review.length ? 'suspect' : 'human';
       return {
         verdict,
         hard,
         soft,
+        review,
         metrics: {
           teclas: n,
           caracteres: d.chars,
           intervaloMedioMs: Math.round(ikiMean),
           variacaoRitmo: cv === null ? null : +cv.toFixed(3),
           desvioTempoTeclaMs: +dwellSd.toFixed(1),
+          tempoTeclaMs: dwellMid === null ? null : Math.round(dwellMid),
+          shiftAntesMs: leadMid === null ? null : Math.round(leadMid),
+          maiusculasSemShift: d.bareUpper,
+          semTeclaFisica: d.noCode,
+          caracteresPorTecla: perCode,
+          relogioArredondado: coarse,
           sobreposicoes: d.rollover,
           picoCps: +peakCps.toFixed(1),
           mirasRapidas: `${fastLocks}/${d.locks.length}`,

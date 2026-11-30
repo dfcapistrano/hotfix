@@ -15,7 +15,7 @@ import { DECOYS, CANARY } from '../src/content.js';
 export const LIMITS = { maxTicks: TICK_RATE * 3600, maxLog: 120000 };
 const MS = 1000 / TICK_RATE;
 
-const DEFAULTS = {
+export const DEFAULTS = {
   cvHard: 0.12, // variação do ritmo abaixo disto é metrônomo
   cvSoft: 0.2,
   modeHard: 0.5, // fatia dos intervalos no valor mais comum
@@ -54,7 +54,42 @@ function loadTuning(raw) {
   }
   return tuning;
 }
-const T = loadTuning(process.env.JUDGE_TUNING);
+export const TUNING = loadTuning(process.env.JUDGE_TUNING);
+
+// De que medida cada limiar depende, para que lado dispara e com quanta
+// amostra passa a valer. O julgamento e a calibração (calibrate.js) leem a
+// mesma tabela: o que a calibração mede é exatamente o que o juiz compara.
+//   side:  'below' dispara com a medida abaixo do limiar, 'above' acima dele
+//          e 'from' a partir dele
+//   level: 'hard' recusa, 'soft' pesa (dois mandam para revisão) e 'review'
+//          manda para revisão sozinho
+export const SIGNALS = {
+  cvHard: { measure: 'cv', side: 'below', level: 'hard', enough: (n) => n.gaps >= 120 },
+  cvSoft: { measure: 'cv', side: 'below', level: 'soft', enough: (n) => n.gaps >= 80 },
+  modeHard: { measure: 'modeShare', side: 'above', level: 'hard', enough: (n) => n.gaps >= 120 },
+  modeSoft: { measure: 'modeShare', side: 'above', level: 'soft', enough: (n) => n.gaps >= 80 },
+  peakHard: { measure: 'peakCps', side: 'above', level: 'hard', enough: () => true },
+  peakSoft: { measure: 'peakCps', side: 'above', level: 'soft', enough: () => true },
+  fastLockHard: { measure: 'fastShare', side: 'above', level: 'hard', enough: (n) => n.locks >= 15 },
+  fastLockSoft: { measure: 'fastShare', side: 'above', level: 'soft', enough: (n) => n.locks >= 15 },
+  skewMin: { measure: 'skew', side: 'below', level: 'soft', enough: (n) => n.gaps >= 150 },
+  shiftRatioMin: { measure: 'shiftRatio', side: 'below', level: 'soft', enough: (n) => n.lower >= 80 && n.shifted >= 30 },
+  switchRatioMin: { measure: 'switchRatio', side: 'below', level: 'soft', enough: (n) => n.switches >= 25 && n.gaps >= 80 },
+  paceJump: { measure: 'paceRatio', side: 'above', level: 'soft', enough: (n) => n.history >= 3 && n.gaps >= 80 },
+  cpLateHard: { measure: 'lateShare', side: 'from', level: 'hard', enough: (n) => n.checkpoints >= 6 && n.late >= 4 },
+  cpLateSoft: { measure: 'lateShare', side: 'from', level: 'soft', enough: (n) => n.checkpoints >= 6 && n.late >= 3 },
+  cpDriftReview: { measure: 'driftShare', side: 'above', level: 'review', enough: (n) => n.spanMs >= 60000 },
+  cpDriftSoft: { measure: 'driftShare', side: 'above', level: 'soft', enough: (n) => n.spanMs >= 60000 },
+  cpCoverageMin: { measure: 'coverage', side: 'below', level: 'review', enough: (n) => n.expected >= 6 },
+};
+
+// O limiar `key` dispara com estas medidas (measures) e amostras (counts)?
+export function signalFires(key, measures, counts, tuning = TUNING) {
+  const s = SIGNALS[key];
+  const v = measures[s.measure];
+  if (v === null || v === undefined || !s.enough(counts)) return false;
+  return s.side === 'below' ? v < tuning[key] : s.side === 'above' ? v > tuning[key] : v >= tuning[key];
+}
 
 const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 const std = (a) => {
@@ -96,10 +131,9 @@ export const chainHash = (prev, entries) => createHash('sha256').update(prev).up
 // aos poucos e o servidor anota quando cada trecho chegou. Isso amarra a
 // partida ao relógio de verdade: jogar em câmera lenta atrasa todos os
 // trechos, e voltar atrás para refazer um pedaço muda um log já entregue.
-function checkpointSignals({ log, ticks, checkpoints, issuedAt }) {
+// Aqui só se mede; os limiares são comparados no julgamento.
+function checkpointMeasures({ log, ticks, checkpoints, issuedAt, lateMs }) {
   const hard = [];
-  const soft = [];
-  const review = [];
   const n = checkpoints.length;
   const expected = Math.floor(ticks / CHECKPOINT_TICKS);
 
@@ -128,21 +162,20 @@ function checkpointSignals({ log, ticks, checkpoints, issuedAt }) {
   let drift = 0;
   for (let i = 1; i < n; i++) {
     const d = lags[i] - lags[i - 1];
-    if (d > T.cpLateMs) late++;
+    if (d > lateMs) late++;
     else drift += d;
   }
-  const span = n >= 2 ? (checkpoints[n - 1].tick - checkpoints[0].tick) * MS : 0;
-  const lateShare = n > 1 ? late / (n - 1) : 0;
-  const driftShare = span >= 60000 ? drift / span : 0;
-  if (n >= 6 && late >= 4 && lateShare >= T.cpLateHard) hard.push('partida em câmera lenta');
-  else if (n >= 6 && late >= 3 && lateShare >= T.cpLateSoft) soft.push('pausas em muitos trechos');
-  if (driftShare > T.cpDriftReview) review.push('jogo bem mais lento que o relógio');
-  else if (driftShare > T.cpDriftSoft) soft.push('jogo mais lento que o relógio');
+  const spanMs = n >= 2 ? (checkpoints[n - 1].tick - checkpoints[0].tick) * MS : 0;
+  const driftShare = spanMs >= 60000 ? drift / spanMs : 0;
 
-  // 3. partida longa quase sem pontos de controle não tem como ser conferida
-  if (expected >= 6 && n < expected * T.cpCoverageMin) review.push('partida quase sem pontos de controle');
-
-  return { hard, soft, review, metrics: { pontosDeControle: `${n}/${expected}`, trechosComPausa: late, atrasoSemPausa: round(driftShare, 3) } };
+  return {
+    hard,
+    // fatia de trechos com pausa, atraso acumulado fora das pausas e fatia
+    // dos pontos de controle esperados que chegou
+    measures: { lateShare: n > 1 ? late / (n - 1) : 0, driftShare, coverage: expected ? n / expected : null },
+    counts: { checkpoints: n, late, spanMs, expected },
+    metrics: { pontosDeControle: `${n}/${expected}`, trechosComPausa: late, atrasoSemPausa: round(driftShare, 3) },
+  };
 }
 
 // Formato do envio. Devolve a mensagem de erro ou null.
@@ -166,7 +199,9 @@ export function shapeError({ mode, log, ticks }) {
 // checkpoints: [{ tick, count, hash, at }] recebidos durante a partida, com
 // issuedAt = quando a seed foi entregue. Sem eles a parte do relógio por
 // trecho é pulada (testes e ferramentas).
-export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = [], checkpoints = null, issuedAt = 0 }) {
+// client: { verdict, review } do relatório do navegador.
+// tuning: os limiares; fora da calibração são sempre os do ambiente.
+export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = [], checkpoints = null, issuedAt = 0, tuning = TUNING }) {
   const bad = shapeError({ mode, log, ticks });
   if (bad) return { ok: false, error: bad };
 
@@ -203,16 +238,13 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
 
   const hard = [];
   const soft = [];
+  const review = []; // sozinho já manda a partida para revisão manual
 
-  // 1. relógio: a simulação anda a 60 ticks/s, então a partida não pode ter
-  //    durado menos que o tempo real desde a entrega da seed.
-  const needMs = summary.ticks * MS;
-  if (elapsedMs < needMs * 0.97 - 2000) hard.push('partida mais rápida que o relógio');
-  if (elapsedMs > needMs * 1.25 + 180000) soft.push('pausas longas');
+  // ---------- medidas ----------
 
-  // 2. ritmo de digitação. Só contam os intervalos dentro de um mesmo alvo:
-  //    as pausas entre um alvo e outro variam para qualquer um, inclusive
-  //    para um bot que espera o próximo inimigo, e esconderiam um metrônomo.
+  // Ritmo de digitação. Só contam os intervalos dentro de um mesmo alvo: as
+  // pausas entre um alvo e outro variam para qualquer um, inclusive para um
+  // bot que espera o próximo inimigo, e esconderiam um metrônomo.
   const keys = log.filter(([, ch]) => ch !== RELEASE);
   let burst = 1;
   let bursts = 0;
@@ -235,43 +267,74 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
     else if (SHIFTED.test(hits[i].ch)) shifted.push(gap);
   }
   const gapMean = mean(gaps);
-  const cv = gapMean ? std(gaps) / gapMean : null;
-  // fatia dos intervalos que caem exatamente no valor mais comum
-  const modeShare = gaps.length ? Math.max(...counts.values()) / gaps.length : 0;
   let peak = 0;
   for (let i = 0, j = 0; i < keys.length; i++) {
     while (keys[i][0] - keys[j][0] > TICK_RATE * 5) j++;
     peak = Math.max(peak, i - j + 1);
   }
-  const peakCps = peak / 5;
-  const fastLocks = locks.filter((l) => l < T.fastLockMs).length;
-  const fastShare = locks.length ? fastLocks / locks.length : 0;
-
-  if (gaps.length >= 120 && (cv < T.cvHard || modeShare > T.modeHard)) hard.push('ritmo de máquina');
-  else if (gaps.length >= 80 && (cv < T.cvSoft || modeShare > T.modeSoft)) soft.push('ritmo regular demais');
-  if (peakCps > T.peakHard) hard.push('velocidade além do humano');
-  else if (peakCps > T.peakSoft) soft.push('velocidade muito alta');
-  if (bursts > 5) hard.push('texto inserido em bloco');
-  else if (bursts > 0) soft.push('texto inserido em bloco');
-  if (locks.length >= 15 && fastShare > T.fastLockHard) hard.push('reação instantânea');
-  else if (locks.length >= 15 && fastShare > T.fastLockSoft) soft.push('reação instantânea');
-  if (keys.length >= 600 && summary.accuracy === 100 && keys.length / (summary.seconds || 1) > 8) soft.push('nenhum erro em alta velocidade');
-
-  // 3. o que um atraso sorteado não imita. Gente tem pausas (a distribuição
-  //    dos intervalos tem cauda), demora mais num caractere com Shift do que
-  //    numa letra e gasta um tempo para achar o próximo alvo. Um bot que só
-  //    sorteia o intervalo trata todas as teclas do mesmo jeito.
-  const skew = gaps.length >= 3 ? skewness(gaps) : null;
-  const shiftRatio = lower.length && shifted.length ? mean(shifted) / mean(lower) : null;
-  const switchRatio = switches.length && gapMean ? mean(switches) / gapMean : null;
-  if (gaps.length >= 150 && skew < T.skewMin) soft.push('intervalos simétricos demais');
-  if (lower.length >= 80 && shifted.length >= 30 && shiftRatio < T.shiftRatioMin) soft.push('símbolos tão rápidos quanto letras');
-  if (switches.length >= 25 && gaps.length >= 80 && switchRatio < T.switchRatioMin) soft.push('troca de alvo sem pausa');
-
-  // 4. a conta: ninguém passa a digitar muito mais rápido de uma partida para outra.
+  const fastLocks = locks.filter((l) => l < tuning.fastLockMs).length;
+  // A conta: ritmo desta partida e o habitual das últimas aceitas.
   const pace = gapMean ? TICK_RATE / gapMean : null;
   const usual = history.length >= 3 ? median(history) : null;
-  if (usual && gaps.length >= 80 && pace > usual * T.paceJump) soft.push('ritmo muito acima do habitual da conta');
+  // Só medido, sem punir: o erro de gente costuma cair numa tecla vizinha, mas
+  // neste jogo muito erro vem de mirar no bug errado. Fica registrado para
+  // calibrar com partidas reais antes de virar sinal.
+  const slips = misses.map((e) => fingerSlip(e.expected, e.got)).filter((s) => s !== null);
+
+  const m = {
+    cv: gapMean ? std(gaps) / gapMean : null, // variação do ritmo
+    modeShare: gaps.length ? Math.max(...counts.values()) / gaps.length : 0, // fatia dos intervalos no valor mais comum
+    peakCps: peak / 5, // pico sustentado por 5 s
+    fastShare: locks.length ? fastLocks / locks.length : 0,
+    // O que um atraso sorteado não imita. Gente tem pausas (a distribuição
+    // dos intervalos tem cauda), demora mais num caractere com Shift do que
+    // numa letra e gasta um tempo para achar o próximo alvo. Um bot que só
+    // sorteia o intervalo trata todas as teclas do mesmo jeito.
+    skew: gaps.length >= 3 ? skewness(gaps) : null,
+    shiftRatio: lower.length && shifted.length ? mean(shifted) / mean(lower) : null,
+    switchRatio: switches.length && gapMean ? mean(switches) / gapMean : null,
+    paceRatio: pace && usual ? pace / usual : null,
+    slipShare: slips.length ? slips.filter(Boolean).length / slips.length : null,
+  };
+  const n = { gaps: gaps.length, locks: locks.length, lower: lower.length, shifted: shifted.length, switches: switches.length, history: history.length, slips: slips.length };
+
+  // Pontos de controle: o relógio de cada trecho e o log entregue aos poucos.
+  let cpMetrics = {};
+  if (checkpoints) {
+    const cp = checkpointMeasures({ log, ticks: summary.ticks, checkpoints, issuedAt, lateMs: tuning.cpLateMs });
+    hard.push(...cp.hard);
+    Object.assign(m, cp.measures);
+    Object.assign(n, cp.counts);
+    cpMetrics = cp.metrics;
+  }
+  const fires = (key) => signalFires(key, m, n, tuning);
+
+  // ---------- sinais ----------
+
+  // 1. relógio: a simulação anda a 60 ticks/s, então a partida não pode ter
+  //    durado menos que o tempo real desde a entrega da seed.
+  const needMs = summary.ticks * MS;
+  if (elapsedMs < needMs * 0.97 - 2000) hard.push('partida mais rápida que o relógio');
+  if (elapsedMs > needMs * 1.25 + 180000) soft.push('pausas longas');
+
+  // 2. ritmo de digitação
+  if (fires('cvHard') || fires('modeHard')) hard.push('ritmo de máquina');
+  else if (fires('cvSoft') || fires('modeSoft')) soft.push('ritmo regular demais');
+  if (fires('peakHard')) hard.push('velocidade além do humano');
+  else if (fires('peakSoft')) soft.push('velocidade muito alta');
+  if (bursts > 5) hard.push('texto inserido em bloco');
+  else if (bursts > 0) soft.push('texto inserido em bloco');
+  if (fires('fastLockHard')) hard.push('reação instantânea');
+  else if (fires('fastLockSoft')) soft.push('reação instantânea');
+  if (keys.length >= 600 && summary.accuracy === 100 && keys.length / (summary.seconds || 1) > 8) soft.push('nenhum erro em alta velocidade');
+
+  // 3. o que um atraso sorteado não imita
+  if (fires('skewMin')) soft.push('intervalos simétricos demais');
+  if (fires('shiftRatioMin')) soft.push('símbolos tão rápidos quanto letras');
+  if (fires('switchRatioMin')) soft.push('troca de alvo sem pausa');
+
+  // 4. a conta: ninguém passa a digitar muito mais rápido de uma partida para outra.
+  if (fires('paceJump')) soft.push('ritmo muito acima do habitual da conta');
 
   // 5. armadilhas e iscas
   if (summary.trapsTyped >= 3) hard.push('digitou armadilhas repetidamente');
@@ -280,25 +343,20 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   if (typed.includes(CANARY)) hard.push('digitou a isca para agentes');
   if (DECOYS.some((d) => typed.includes(d))) hard.push('digitou uma isca que não aparece na tela');
 
-  // 6. o que o navegador viu
+  // 6. o que o navegador viu. Quem controla o navegador apaga este relatório;
+  //    um bot que lê a tela e digita pelo sistema operacional não alcança a
+  //    página, e as teclas dele chegam aqui como o navegador as recebeu.
   if (client?.verdict === 'bot') hard.push('o navegador detectou automação');
   else if (client?.verdict === 'suspect') soft.push('o navegador marcou a digitação');
+  if (client?.review) review.push('teclas que não parecem vir de um teclado');
 
-  // 7. pontos de controle: o relógio de cada trecho e o log entregue aos poucos
-  const review = []; // sozinho já manda a partida para revisão manual
-  let cpMetrics = {};
-  if (checkpoints) {
-    const cp = checkpointSignals({ log, ticks: summary.ticks, checkpoints, issuedAt });
-    hard.push(...cp.hard);
-    soft.push(...cp.soft);
-    review.push(...cp.review);
-    cpMetrics = cp.metrics;
-  }
-
-  // Só medido, sem punir: o erro de gente costuma cair numa tecla vizinha, mas
-  // neste jogo muito erro vem de mirar no bug errado. Fica registrado para
-  // calibrar com partidas reais antes de virar sinal.
-  const slips = misses.map((m) => fingerSlip(m.expected, m.got)).filter((s) => s !== null);
+  // 7. pontos de controle
+  if (fires('cpLateHard')) hard.push('partida em câmera lenta');
+  else if (fires('cpLateSoft')) soft.push('pausas em muitos trechos');
+  if (fires('cpDriftReview')) review.push('jogo bem mais lento que o relógio');
+  else if (fires('cpDriftSoft')) soft.push('jogo mais lento que o relógio');
+  // partida longa quase sem pontos de controle não tem como ser conferida
+  if (fires('cpCoverageMin')) review.push('partida quase sem pontos de controle');
 
   return {
     ok: true,
@@ -306,17 +364,20 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
     verdict: hard.length ? 'bot' : soft.length >= 2 || review.length ? 'suspect' : 'human',
     hard,
     soft: [...soft, ...review],
+    // medidas cruas e tamanho das amostras, para a calibração (não vão para o banco)
+    measures: m,
+    counts: n,
     metrics: {
       teclas: keys.length,
       intervalos: gaps.length,
-      variacaoRitmo: round(cv, 3),
-      intervaloMaisComum: round(modeShare, 3),
-      picoCps: round(peakCps, 1),
+      variacaoRitmo: round(m.cv, 3),
+      intervaloMaisComum: round(m.modeShare, 3),
+      picoCps: round(m.peakCps, 1),
       mirasRapidas: `${fastLocks}/${locks.length}`,
       blocos: bursts,
-      assimetria: round(skew, 2),
-      shiftSobreLetra: round(shiftRatio, 2),
-      trocaSobreTecla: round(switchRatio, 2),
+      assimetria: round(m.skew, 2),
+      shiftSobreLetra: round(m.shiftRatio, 2),
+      trocaSobreTecla: round(m.switchRatio, 2),
       trocas: switches.length,
       ritmoCps: round(pace, 2),
       ritmoHabitual: round(usual, 2),
