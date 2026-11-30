@@ -2,6 +2,15 @@ services:
   hotfix:
     build: .
     restart: unless-stopped
+    # O Node como processo 1 ignora o SIGTERM: sem isto, cada parada espera
+    # 10 s e termina em SIGKILL.
+    init: true
+    # O log do contêiner não cresce sem fim.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Segredos e endereço público ficam no .env do servidor, fora da imagem.
     env_file: .env
     ports:

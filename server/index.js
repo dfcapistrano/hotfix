@@ -8,11 +8,13 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentUser, devLogin, finishLogin, loginMode, logout, startLogin } from './auth.js';
 import { checkpointRun, daily, issueRun, leaderboard, submitRun } from './runs.js';
-import { HttpError, PORT, PUBLIC_URL, json } from './util.js';
+import { db } from './db.js';
+import { HttpError, LOG_KEEP, PORT, PUBLIC_URL, json } from './util.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
-const CSP = "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+// frame-ancestors: o jogo não abre dentro de página de terceiros.
+const CSP = "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 // Só o que o navegador precisa é público. Nada de server/, .env ou data/.
 const PUBLIC = new Map([
@@ -31,6 +33,7 @@ async function serveFile(res, path) {
     'Cache-Control': 'no-cache',
     'Content-Security-Policy': CSP,
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
   });
   res.end(body);
@@ -50,7 +53,9 @@ function checkOrigin(req) {
 }
 
 async function route(req, res) {
-  const url = new URL(req.url, 'http://localhost');
+  // Um caminho como "//" não forma URL: é pedido inválido, não erro interno.
+  const url = URL.parse(req.url, 'http://localhost');
+  if (!url) throw new HttpError(400, 'pedido inválido');
   const path = url.pathname;
   const is = (method, p) => req.method === method && path === p;
 
@@ -87,3 +92,15 @@ createServer((req, res) => {
 }).listen(PORT, () => {
   console.log(`Hotfix em ${PUBLIC_URL} (login: ${loginMode})`);
 });
+
+// Faxina do banco ao subir e de hora em hora (db.purge diz o que sai).
+function sweep() {
+  try {
+    const { runs, logs } = db.purge({ keepLogs: LOG_KEEP });
+    if (runs || logs) console.log(`Faxina: ${runs} partida(s) nunca enviada(s) e ${logs} log(s) antigo(s) removidos.`);
+  } catch (err) {
+    console.error('A faxina do banco falhou:', err);
+  }
+}
+sweep();
+setInterval(sweep, 3600000).unref();
