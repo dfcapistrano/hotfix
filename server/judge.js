@@ -8,7 +8,8 @@
 // produção, JUDGE_TUNING (um JSON no .env) troca qualquer limiar sem que o
 // valor apareça no código: quem calibra um bot por este arquivo erra o alvo.
 
-import { runLog, RELEASE, TICK_RATE } from '../src/sim.js';
+import { createHash } from 'node:crypto';
+import { runLog, RELEASE, TICK_RATE, CHECKPOINT_TICKS } from '../src/sim.js';
 import { DECOYS, CANARY } from '../src/content.js';
 
 export const LIMITS = { maxTicks: TICK_RATE * 3600, maxLog: 120000 };
@@ -28,6 +29,12 @@ const DEFAULTS = {
   shiftRatioMin: 1.05, // caractere com Shift precisa ser pelo menos isto mais lento que letra
   switchRatioMin: 1.1, // trocar de alvo precisa custar pelo menos isto de uma tecla comum
   paceJump: 1.5, // ritmo desta partida sobre o ritmo habitual da conta
+  cpLateMs: 1500, // trecho que demorou isto a mais que o relógio conta como pausa
+  cpLateHard: 0.3, // fatia de trechos com pausa que já é câmera lenta
+  cpLateSoft: 0.15,
+  cpDriftSoft: 0.04, // atraso acumulado fora das pausas, sobre o tempo de jogo
+  cpDriftReview: 0.08,
+  cpCoverageMin: 0.5, // fatia mínima dos pontos de controle esperados
 };
 
 function loadTuning(raw) {
@@ -81,6 +88,63 @@ function fingerSlip(expected, got) {
   return expected.toLowerCase() === got.toLowerCase() || Math.hypot(a[0] - b[0], a[1] - b[1]) < 1.6;
 }
 
+// Hash encadeado do log: cada ponto de controle compromete o jogador com tudo
+// o que ele digitou até ali.
+export const chainHash = (prev, entries) => createHash('sha256').update(prev).update(JSON.stringify(entries)).digest('hex');
+
+// O que os pontos de controle dizem. Durante a partida o cliente manda o log
+// aos poucos e o servidor anota quando cada trecho chegou. Isso amarra a
+// partida ao relógio de verdade: jogar em câmera lenta atrasa todos os
+// trechos, e voltar atrás para refazer um pedaço muda um log já entregue.
+function checkpointSignals({ log, ticks, checkpoints, issuedAt }) {
+  const hard = [];
+  const soft = [];
+  const review = [];
+  const n = checkpoints.length;
+  const expected = Math.floor(ticks / CHECKPOINT_TICKS);
+
+  // 1. o log final tem de começar exatamente pelo que foi entregue antes
+  let hash = '';
+  let pos = 0;
+  let rewritten = false;
+  for (const c of checkpoints) {
+    if (c.count < pos || c.count > log.length) rewritten = true;
+    else {
+      hash = chainHash(hash, log.slice(pos, c.count));
+      // e nada pode aparecer depois num tick anterior ao do ponto de controle
+      if (hash !== c.hash || (c.count < log.length && log[c.count][0] < c.tick) || c.tick > ticks) rewritten = true;
+      pos = c.count;
+    }
+    if (rewritten) break;
+  }
+  if (rewritten) hard.push('log diferente do enviado durante a partida');
+
+  // 2. relógio: quanto cada ponto de controle chegou depois da hora em que
+  //    aquele tick deveria ter acontecido. Numa partida normal o atraso é
+  //    quase constante e só dá um salto quando o jogador pausa.
+  const lags = checkpoints.map((c) => c.at - issuedAt - c.tick * MS);
+  if (lags.some((l) => l < -2000)) hard.push('ponto de controle adiantado em relação ao relógio');
+  let late = 0;
+  let drift = 0;
+  for (let i = 1; i < n; i++) {
+    const d = lags[i] - lags[i - 1];
+    if (d > T.cpLateMs) late++;
+    else drift += d;
+  }
+  const span = n >= 2 ? (checkpoints[n - 1].tick - checkpoints[0].tick) * MS : 0;
+  const lateShare = n > 1 ? late / (n - 1) : 0;
+  const driftShare = span >= 60000 ? drift / span : 0;
+  if (n >= 6 && late >= 4 && lateShare >= T.cpLateHard) hard.push('partida em câmera lenta');
+  else if (n >= 6 && late >= 3 && lateShare >= T.cpLateSoft) soft.push('pausas em muitos trechos');
+  if (driftShare > T.cpDriftReview) review.push('jogo bem mais lento que o relógio');
+  else if (driftShare > T.cpDriftSoft) soft.push('jogo mais lento que o relógio');
+
+  // 3. partida longa quase sem pontos de controle não tem como ser conferida
+  if (expected >= 6 && n < expected * T.cpCoverageMin) review.push('partida quase sem pontos de controle');
+
+  return { hard, soft, review, metrics: { pontosDeControle: `${n}/${expected}`, trechosComPausa: late, atrasoSemPausa: round(driftShare, 3) } };
+}
+
 // Formato do envio. Devolve a mensagem de erro ou null.
 export function shapeError({ mode, log, ticks }) {
   if (mode !== 'campaign' && mode !== 'endless') return 'modo inválido';
@@ -99,7 +163,10 @@ export function shapeError({ mode, log, ticks }) {
 
 // elapsedMs: tempo real entre o servidor entregar a seed e receber o log.
 // history: ritmo (caracteres por segundo) das últimas partidas aceitas da conta.
-export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = [] }) {
+// checkpoints: [{ tick, count, hash, at }] recebidos durante a partida, com
+// issuedAt = quando a seed foi entregue. Sem eles a parte do relógio por
+// trecho é pulada (testes e ferramentas).
+export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = [], checkpoints = null, issuedAt = 0 }) {
   const bad = shapeError({ mode, log, ticks });
   if (bad) return { ok: false, error: bad };
 
@@ -217,6 +284,17 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   if (client?.verdict === 'bot') hard.push('o navegador detectou automação');
   else if (client?.verdict === 'suspect') soft.push('o navegador marcou a digitação');
 
+  // 7. pontos de controle: o relógio de cada trecho e o log entregue aos poucos
+  const review = []; // sozinho já manda a partida para revisão manual
+  let cpMetrics = {};
+  if (checkpoints) {
+    const cp = checkpointSignals({ log, ticks: summary.ticks, checkpoints, issuedAt });
+    hard.push(...cp.hard);
+    soft.push(...cp.soft);
+    review.push(...cp.review);
+    cpMetrics = cp.metrics;
+  }
+
   // Só medido, sem punir: o erro de gente costuma cair numa tecla vizinha, mas
   // neste jogo muito erro vem de mirar no bug errado. Fica registrado para
   // calibrar com partidas reais antes de virar sinal.
@@ -225,9 +303,9 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   return {
     ok: true,
     summary,
-    verdict: hard.length ? 'bot' : soft.length >= 2 ? 'suspect' : 'human',
+    verdict: hard.length ? 'bot' : soft.length >= 2 || review.length ? 'suspect' : 'human',
     hard,
-    soft,
+    soft: [...soft, ...review],
     metrics: {
       teclas: keys.length,
       intervalos: gaps.length,
@@ -243,6 +321,7 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
       ritmoCps: round(pace, 2),
       ritmoHabitual: round(usual, 2),
       errosDeDedo: `${slips.filter(Boolean).length}/${slips.length}`,
+      ...cpMetrics,
     },
   };
 }

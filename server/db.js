@@ -30,6 +30,18 @@ sql.exec(`
   CREATE INDEX IF NOT EXISTS runs_rank ON runs (mode, status, score DESC);
   CREATE INDEX IF NOT EXISTS runs_user ON runs (user_id, status);
   -- seed do desafio de cada dia, sorteada no primeiro pedido do dia
+  -- pontos de controle: o log chega aos poucos durante a partida
+  --   tick = até que tick da simulação o log vai; count = quantas entradas;
+  --   hash = hash encadeado do log até ali; at = quando chegou ao servidor
+  CREATE TABLE IF NOT EXISTS checkpoints (
+    run_id TEXT NOT NULL REFERENCES runs(id),
+    seq INTEGER NOT NULL,
+    tick INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (run_id, seq)
+  );
   CREATE TABLE IF NOT EXISTS daily (
     day TEXT PRIMARY KEY,
     seed INTEGER NOT NULL
@@ -81,6 +93,9 @@ const q = {
     SELECT COUNT(*) AS n FROM (
       SELECT user_id FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted' GROUP BY user_id HAVING MAX(score) > ?)`),
   players: sql.prepare("SELECT COUNT(DISTINCT user_id) AS n FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted'"),
+  checkpoints: sql.prepare('SELECT seq, tick, count, hash, at FROM checkpoints WHERE run_id = ? ORDER BY seq'),
+  lastCheckpoint: sql.prepare('SELECT seq, tick, count, hash, at FROM checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1'),
+  addCheckpoint: sql.prepare('INSERT INTO checkpoints (run_id, seq, tick, count, hash, at) VALUES (?, ?, ?, ?, ?, ?)'),
   // sinais guardados das últimas partidas aceitas de uma conta
   recentFlags: sql.prepare("SELECT flags FROM runs WHERE user_id = ? AND status = 'accepted' AND flags IS NOT NULL ORDER BY submitted_at DESC LIMIT ?"),
   recent: sql.prepare(`
@@ -121,6 +136,9 @@ export const db = {
   },
   players: (mode, day = null) => q.players.get(mode, day).n,
   pending: () => q.pending.all(),
+  checkpoints: (runId) => q.checkpoints.all(runId),
+  lastCheckpoint: (runId) => q.lastCheckpoint.get(runId) || null,
+  addCheckpoint: (runId, c) => q.addCheckpoint.run(runId, c.seq, c.tick, c.count, c.hash, c.at),
   recent: (limit = 30) => q.recent.all(limit),
   // Ritmo (caracteres por segundo) das últimas partidas aceitas da conta.
   paceHistory(userId, limit = 10) {

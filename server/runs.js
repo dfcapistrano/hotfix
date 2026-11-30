@@ -6,9 +6,9 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { currentUser } from './auth.js';
 import { HttpError, json, readJson } from './util.js';
-import { judgeRun } from './judge.js';
+import { LIMITS, chainHash, judgeRun } from './judge.js';
 import { dayKey, msToReset, simMode } from '../src/daily.js';
-import { SIM_VERSION } from '../src/sim.js';
+import { SIM_VERSION, TICK_RATE } from '../src/sim.js';
 
 const STATUS = { human: 'accepted', suspect: 'review', bot: 'rejected' };
 const MODES = ['campaign', 'endless', 'daily'];
@@ -16,6 +16,8 @@ const MODES = ['campaign', 'endless', 'daily'];
 // log vazio); a partir daqui, duas pessoas baterem tecla por tecla no mesmo
 // tick só acontece copiando.
 const TWIN_MIN_KEYS = 20;
+// Pontos de controle: no máximo um a cada 3 s, e o bastante para uma hora de jogo.
+const CHECKPOINT = { minGapMs: 3000, max: 600, maxEntries: 5000 };
 
 const dailySeed = (day) => db.dailySeed(day, randomInt(0, 2 ** 32));
 
@@ -38,6 +40,40 @@ export async function issueRun(req, res) {
   json(res, 201, { id: run.id, seed: run.seed, day });
 }
 
+// Ponto de controle: o cliente manda o trecho do log desde o anterior e o
+// servidor guarda só o hash encadeado e a hora em que chegou. Nada é refeito
+// aqui; a conferência é no envio final, contra o log inteiro.
+export async function checkpointRun(req, res, id) {
+  const user = requireUser(req);
+  const body = await readJson(req, 300_000);
+  const run = db.run(id);
+  if (!run || run.user_id !== user.id) throw new HttpError(404, 'partida não encontrada');
+  if (run.status !== 'issued') throw new HttpError(409, 'partida já encerrada');
+
+  const now = Date.now();
+  const last = db.lastCheckpoint(id);
+  const count = last ? last.count : 0;
+  // O cliente diz a partir de que entrada está mandando. Se não bate (uma
+  // resposta se perdeu no caminho), ele recebe a conta certa e reenvia dali.
+  if (body.from !== count) return json(res, 409, { error: 'fora de sincronia', count });
+  if (last && (last.seq >= CHECKPOINT.max || now - last.at < CHECKPOINT.minGapMs)) return json(res, 429, { error: 'cedo demais', count });
+
+  const { tick, entries } = body;
+  if (!Number.isInteger(tick) || tick <= (last ? last.tick : 0) || tick > LIMITS.maxTicks) throw new HttpError(400, 'ponto de controle inválido');
+  // Ninguém chega a um tick antes de o relógio chegar lá.
+  if ((tick * 1000) / TICK_RATE > now - run.issued_at + 2000) throw new HttpError(400, 'ponto de controle adiantado');
+  if (!Array.isArray(entries) || entries.length > CHECKPOINT.maxEntries) throw new HttpError(400, 'ponto de controle inválido');
+  let prev = last ? last.tick : 0;
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !Number.isInteger(entry[0]) || entry[0] < prev || entry[0] > tick || typeof entry[1] !== 'string' || [...entry[1]].length !== 1) throw new HttpError(400, 'ponto de controle inválido');
+    prev = entry[0];
+  }
+
+  const next = { seq: (last ? last.seq : 0) + 1, tick, count: count + entries.length, hash: chainHash(last ? last.hash : '', entries), at: now };
+  db.addCheckpoint(id, next);
+  json(res, 200, { count: next.count });
+}
+
 export async function submitRun(req, res, id) {
   const user = requireUser(req);
   const body = await readJson(req);
@@ -53,7 +89,7 @@ export async function submitRun(req, res, id) {
   }
 
   const client = body.client && typeof body.client === 'object' ? { verdict: body.client.verdict } : null;
-  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client, history: db.paceHistory(user.id) });
+  const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client, history: db.paceHistory(user.id), checkpoints: db.checkpoints(id), issuedAt: run.issued_at });
   if (!verdict.ok) {
     db.finishRun(id, 'rejected', null, { error: verdict.error }, null);
     return json(res, 200, { status: 'rejected', reason: verdict.error });

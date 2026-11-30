@@ -1,4 +1,4 @@
-import { Sim, RELEASE, TICK_RATE, SIM_VERSION } from './sim.js';
+import { Sim, RELEASE, TICK_RATE, SIM_VERSION, CHECKPOINT_TICKS } from './sim.js';
 import { STAGES } from './content.js';
 import { createRenderer } from './render.js';
 import { createInput } from './input.js';
@@ -32,6 +32,7 @@ let sim = null;
 let guard = null;
 let xray = null; // erros por caractere e ritmo por linguagem da partida em curso
 let practiceStage = 0; // fase escolhida no treino
+let checkpoint = null; // { sent, busy, next } dos pontos de controle da partida em curso
 let ticket = null; // { id, seed } quando a partida vale para o ranking global
 let mode = 'campaign';
 let acc = 0;
@@ -159,6 +160,7 @@ async function start(nextMode, stage = practiceStage) {
   view.setDaily(runDay && dayLabel(runDay));
   guard = createAntiCheat();
   xray = createXray();
+  checkpoint = { sent: 0, busy: false, next: CHECKPOINT_TICKS };
   view.resetFx();
   acc = 0;
   show(null);
@@ -210,6 +212,22 @@ async function submitGlobal(run, log, ticks, check) {
     note.textContent = `O envio para o ranking global falhou: ${err.message}.`;
   }
   if (run.day) loadDaily();
+}
+
+// Em partida que vale ranking, manda ao servidor o trecho do log desde o
+// último ponto de controle. Ele anota a hora em que chegou: é o que amarra a
+// partida ao relógio de verdade. Falha de rede só adia para a próxima rodada.
+function sendCheckpoint() {
+  const cp = checkpoint;
+  cp.next = sim.tick - (sim.tick % CHECKPOINT_TICKS) + CHECKPOINT_TICKS;
+  if (cp.busy) return;
+  cp.busy = true;
+  const upto = sim.log.length;
+  api.checkpoint(ticket.id, { from: cp.sent, tick: sim.tick, entries: sim.log.slice(cp.sent, upto) }).then((r) => {
+    if (r.ok) cp.sent = upto;
+    else if (Number.isInteger(r.count)) cp.sent = r.count;
+    cp.busy = false;
+  });
 }
 
 function finish() {
@@ -535,6 +553,7 @@ function frame(now) {
       sim.step();
       acc -= STEP;
     }
+    if (ticket && screen === 'playing' && sim.tick >= checkpoint.next) sendCheckpoint();
     const events = sim.events.splice(0);
     playSounds(events);
     view.consume(events, now);
