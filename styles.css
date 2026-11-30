@@ -77,6 +77,11 @@ body {
   display: none;
 }
 
+/* Telas largas cobrem o jogo inteiro: o texto não pode ficar sobre os bugs. */
+.overlay.full {
+  background: rgb(21 20 51 / 95%);
+}
+
 .panel {
   width: 100%;
   max-width: 29rem;
@@ -129,6 +134,19 @@ h2.won {
 
 .actions.row {
   display: flex;
+}
+
+/* Três botões curtos na mesma linha do menu. */
+.trio {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.7rem;
+}
+
+.trio button {
+  padding: 0.6rem 0.75rem;
+  gap: 0.4rem;
+  font-size: 0.9rem;
 }
 
 button,
@@ -365,6 +383,117 @@ pre {
   color: var(--dim);
 }
 
+/* Resultado em duas colunas: placar à esquerda; cartão, raio-x e conquistas à direita. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 29rem) minmax(0, 26rem);
+  gap: 2rem 4rem;
+  align-items: start;
+}
+
+h3 {
+  margin: 1.25rem 0 0.5rem;
+  font: 400 1.7rem/1 var(--display);
+  color: var(--paper);
+}
+
+#card {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-bottom: 0.7rem;
+  border: 2px solid var(--line);
+  box-shadow: 4px 4px 0 var(--deep);
+}
+
+aside .actions {
+  margin-bottom: 0.6rem;
+}
+
+aside .actions button {
+  padding: 0.5rem 0.8rem;
+  font-size: 0.85rem;
+}
+
+.bars {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+}
+
+.bars li {
+  display: grid;
+  grid-template-columns: 7rem 1fr 5rem;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.bars strong {
+  text-align: right;
+  color: var(--amber);
+}
+
+.bar {
+  height: 0.5rem;
+  background: linear-gradient(90deg, var(--lang) var(--fill), var(--slate) var(--fill));
+}
+
+/* ---------- treino e conquistas ---------- */
+
+.langs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.7rem;
+  margin-bottom: 1.75rem;
+}
+
+.langs button {
+  border-left: 6px solid var(--lang);
+}
+
+.badges {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0.7rem;
+  margin: 0 0 1.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.badges li {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.6rem 0.8rem;
+  border: 2px solid var(--line);
+  border-left-width: 6px;
+  background: var(--deep);
+  font-size: 0.8rem;
+  color: var(--dim);
+  opacity: 0.6;
+}
+
+.badges li.have {
+  border-color: var(--mint);
+  opacity: 1;
+}
+
+.badges li.have strong {
+  color: var(--mint);
+}
+
+.badges strong {
+  font-size: 0.95rem;
+  color: var(--paper);
+}
+
+.badges.compact {
+  grid-template-columns: 1fr;
+  margin-bottom: 0;
+}
+
 /* ---------- ranking ---------- */
 
 .tables {
@@ -441,6 +570,12 @@ td.empty {
   .account,
   .rules {
     margin-bottom: 1.1rem;
+  }
+}
+
+@media (max-width: 900px) {
+  .split {
+    grid-template-columns: 1fr;
   }
 }
 

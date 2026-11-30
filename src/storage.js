@@ -1,6 +1,8 @@
 // Ranking e preferências no localStorage deste navegador.
 const KEY = 'hotfix.v1';
 const KEEP = 20;
+const DAY_MS = 86400000;
+const dayBefore = (day) => new Date(Date.parse(`${day}T12:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 
 function load() {
   try {
@@ -29,6 +31,27 @@ export const store = {
   },
   set sound(v) {
     save({ ...load(), sound: v });
+  },
+  // { id: quando foi desbloqueada }
+  get achievements() {
+    return load().achievements || {};
+  },
+  unlock(ids) {
+    const data = load();
+    data.achievements = { ...data.achievements };
+    for (const id of ids) data.achievements[id] ??= Date.now();
+    save(data);
+  },
+  // Registra que o desafio foi jogado neste dia ('AAAA-MM-DD') e devolve
+  // quantos dias seguidos já são, contando este.
+  markDaily(day) {
+    const data = load();
+    const days = [...new Set([...(data.dailyDays || []), day])].sort().slice(-30);
+    data.dailyDays = days;
+    save(data);
+    let streak = 0;
+    for (let d = day; days.includes(d); d = dayBefore(d)) streak++;
+    return streak;
   },
   scores(mode) {
     return load().scores?.[mode] || [];

@@ -54,6 +54,11 @@ export function createAudio() {
       tone(520, 130, 0.5, 'sawtooth', 1);
       tone(500, 120, 0.5, 'square', 0.5, 0.08);
     },
+    boon: () => [784, 1047, 1319].forEach((f, i) => tone(f, f, 0.1, 'triangle', 0.6, i * 0.07)),
+    boss: () => {
+      tone(110, 70, 0.6, 'sawtooth', 0.9);
+      tone(165, 82, 0.6, 'square', 0.4, 0.1);
+    },
     clear: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.12, 'square', 0.6, i * 0.09)),
   };
 }

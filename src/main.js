@@ -1,4 +1,4 @@
-import { Sim, RELEASE, TICK_RATE } from './sim.js';
+import { Sim, RELEASE, TICK_RATE, SIM_VERSION } from './sim.js';
 import { STAGES } from './content.js';
 import { createRenderer } from './render.js';
 import { createInput } from './input.js';
@@ -9,10 +9,13 @@ import { store } from './storage.js';
 import { api } from './api.js';
 import { CONFIG } from './config.js';
 import { dayKey, dayLabel, localSeed, msToReset, simMode } from './daily.js';
+import { createXray } from './xray.js';
+import { ACHIEVEMENTS, earned } from './achievements.js';
+import { drawCard, copyCard, downloadCard } from './card.js';
 
 const $ = (id) => document.getElementById(id);
 const STEP = 1 / TICK_RATE;
-const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito', daily: 'Desafio do dia' };
+const MODE_NAME = { campaign: 'Campanha', endless: 'Infinito', daily: 'Desafio do dia', practice: 'Treino' };
 const SEVERITY = { human: 0, suspect: 1, bot: 2 };
 const VERDICT = {
   human: { mark: '', text: 'Digitação verificada como humana.' },
@@ -26,9 +29,11 @@ const view = createRenderer(canvas);
 const audio = createAudio();
 audio.on = store.sound;
 
-let screen = 'menu'; // menu | rank | starting | playing | paused | ending | result
+let screen = 'menu'; // menu | rank | practice | badges | starting | playing | paused | ending | result
 let sim = null;
 let guard = null;
+let xray = null; // erros por caractere e ritmo por linguagem da partida em curso
+let practiceStage = 0; // fase escolhida no treino
 let ticket = null; // { id, seed } quando a partida vale para o ranking global
 let mode = 'campaign';
 let acc = 0;
@@ -129,17 +134,19 @@ $('btn-logout').onclick = async () => {
 // ---------- telas ----------
 
 function show(name) {
-  for (const id of ['menu', 'rank', 'pause', 'result']) $(id).hidden = id !== name;
+  for (const id of ['menu', 'rank', 'practice', 'badges', 'pause', 'result']) $(id).hidden = id !== name;
 }
 
-async function start(nextMode) {
+async function start(nextMode, stage = practiceStage) {
   if (screen === 'starting') return;
   mode = nextMode;
+  practiceStage = stage;
   screen = 'starting';
   audio.unlock();
   store.name = $('handle').value.trim();
   // Logado: o servidor escolhe a seed e depois refaz a partida para validar.
-  ticket = account?.user ? await api.newRun(mode) : null;
+  // O treino não vale ranking: nem pede partida ao servidor.
+  ticket = mode !== 'practice' && account?.user ? await api.newRun(mode) : null;
   let seed = ticket ? ticket.seed : randomSeed();
   runDay = null;
   if (mode === 'daily') {
@@ -150,9 +157,10 @@ async function start(nextMode) {
       runDay = d ? d.day : dayKey();
     } else runDay = ticket.day;
   }
-  sim = new Sim({ mode: simMode(mode), seed });
+  sim = new Sim({ mode: simMode(mode), seed, stage: practiceStage });
   view.setDaily(runDay && dayLabel(runDay));
   guard = createAntiCheat();
+  xray = createXray();
   view.resetFx();
   acc = 0;
   show(null);
@@ -180,17 +188,18 @@ function toMenu() {
   view.resetFx();
   show('menu');
   paintDaily();
+  paintBadgeCount();
   $('btn-campaign').focus();
 }
 
 async function submitGlobal(run, log, ticks, check) {
   const note = $('result-global');
-  if (!account || account.login === 'off') return (note.textContent = '');
+  if (mode === 'practice' || !account || account.login === 'off') return (note.textContent = '');
   if (!account.user) return (note.textContent = 'Entre com o X no menu para disputar o ranking global.');
   if (!run) return (note.textContent = 'Sem conexão com o servidor: esta partida não foi para o ranking global.');
   note.textContent = 'Enviando para o ranking global…';
   try {
-    const r = await api.submitRun(run.id, { log, ticks, client: { verdict: check.verdict } });
+    const r = await api.submitRun(run.id, { log, ticks, sim: SIM_VERSION, client: { verdict: check.verdict } });
     note.textContent =
       r.status === 'accepted'
         ? run.day
@@ -210,27 +219,31 @@ function finish() {
   // Dois olhares: o que o navegador viu no teclado e a mesma análise do log
   // que o servidor faz. Vale o pior dos dois.
   const seen = guard.report();
-  const judged = judgeRun({ mode: simMode(mode), seed: sim.seed, log: sim.log, ticks: sim.tick, elapsedMs: (sim.tick * 1000) / TICK_RATE });
+  const practice = mode === 'practice';
+  const judged = practice ? { ok: false } : judgeRun({ mode: simMode(mode), seed: sim.seed, log: sim.log, ticks: sim.tick, elapsedMs: (sim.tick * 1000) / TICK_RATE });
   const worse = judged.ok && SEVERITY[judged.verdict] > SEVERITY[seen.verdict];
   const check = worse ? { ...judged, hard: [...seen.hard, ...judged.hard], soft: [...seen.soft, ...judged.soft], browser: seen.metrics } : seen;
   const name = account?.user ? `@${account.user.handle}` : store.name || 'anônimo';
   // Partida com automação confirmada não entra no ranking; suspeita entra marcada.
   const banned = check.verdict === 'bot';
-  const pos = banned ? null : store.add(runDay ? `daily:${runDay}` : mode, { name, score: r.score, wpm: r.wpm, accuracy: r.accuracy, stage: r.stageName, won: r.won, verdict: check.verdict, date: Date.now() });
+  const pos = banned || practice ? null : store.add(runDay ? `daily:${runDay}` : mode, { name, score: r.score, wpm: r.wpm, accuracy: r.accuracy, stage: r.stageName, won: r.won, verdict: check.verdict, date: Date.now() });
 
-  $('result-title').textContent = r.won ? 'Prod salva' : 'A prod caiu';
-  $('result-title').className = r.won ? 'won' : 'lost';
+  const time = `${Math.floor(r.seconds / 60)} min ${r.seconds % 60} s`;
+  $('result-title').textContent = r.won ? 'Prod salva' : practice ? 'Fim do treino' : 'A prod caiu';
+  $('result-title').className = r.won ? 'won' : practice ? '' : 'lost';
   $('result-lede').textContent = r.won
-    ? 'Você zerou a campanha, de HTML até Rust.'
+    ? `Você zerou a campanha, de HTML até Rust, e resolveu ${r.bosses} de ${STAGES.length} incidentes.`
     : mode === 'campaign'
       ? `Você segurou até a fase ${r.stage} de ${STAGES.length}, ${r.stageName}.`
+      : practice
+        ? `Você treinou ${r.stageName} por ${time}.`
       : `Você aguentou ${Math.floor(r.seconds / 60)} min ${r.seconds % 60} s no ${runDay ? `desafio de ${dayLabel(runDay)}` : 'modo infinito'}.`;
   $('result-score').textContent = r.score.toLocaleString('pt-BR');
   $('result-wpm').textContent = r.wpm;
   $('result-acc').textContent = `${r.accuracy}%`;
   $('result-streak').textContent = r.maxStreak;
   $('result-combos').textContent = r.grades.S + r.grades.A + r.grades.B;
-  $('result-rank').textContent = banned ? 'Partida não salva no ranking deste navegador.' : pos ? `Posição ${pos} no ranking deste navegador (${MODE_NAME[mode].toLowerCase()}).` : 'Ficou fora do ranking deste navegador.';
+  $('result-rank').textContent = practice ? 'Treino não vale ranking.' : banned ? 'Partida não salva no ranking deste navegador.' : pos ? `Posição ${pos} no ranking deste navegador (${MODE_NAME[mode].toLowerCase()}).` : 'Ficou fora do ranking deste navegador.';
   $('result-check').textContent = VERDICT[check.verdict].text;
   $('result-check').dataset.verdict = check.verdict;
   $('result-debug').hidden = !CONFIG.debug;
@@ -238,12 +251,62 @@ function finish() {
   submitGlobal(ticket, sim.log, sim.tick, seen);
 
   const url = CONFIG.siteUrl || location.origin + location.pathname;
-  const text = runDay
+  const text = practice
+    ? `Treinei ${r.stageName} no Hotfix: ${r.wpm} WPM com ${r.accuracy}% de precisão. Qual linguagem você digita mais rápido?`
+    : runDay
     ? `Desafio do dia no Hotfix (${dayLabel(runDay)}): ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM com ${r.accuracy}% de precisão. A partida é a mesma para todo mundo: quem faz mais?`
     : r.won
     ? `Zerei o Hotfix, de HTML até Rust: ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM. Quem segura a prod melhor?`
     : `Segurei a prod até ${r.stageName} no Hotfix: ${r.score.toLocaleString('pt-BR')} pontos a ${r.wpm} WPM com ${r.accuracy}% de precisão. Quem dura mais?`;
   $('btn-share').href = `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
+
+  // Raio-x: onde o jogador erra e em que linguagem ele rende mais.
+  const x = xray.report();
+  $('xray').hidden = !x.weak.length && !x.langs.length;
+  $('xray-weak').textContent = x.weak.length
+    ? `Seu ponto fraco: ${x.weak.map((w) => `${w.ch === ' ' ? 'espaço' : w.ch} (${w.misses} ${w.misses === 1 ? 'erro' : 'erros'} em ${w.total})`).join(', ')}.`
+    : 'Nenhum caractere errado mais de uma vez.';
+  const top = Math.max(1, ...x.langs.map((l) => l.wpm));
+  $('xray-langs').replaceChildren(
+    ...x.langs.map((l) => {
+      const li = document.createElement('li');
+      const bar = document.createElement('span');
+      bar.className = 'bar';
+      bar.style.setProperty('--fill', `${Math.round((l.wpm / top) * 100)}%`);
+      bar.style.setProperty('--lang', STAGES.find((s) => s.id === l.id).color);
+      const name = document.createElement('span');
+      name.textContent = l.name;
+      const wpm = document.createElement('strong');
+      wpm.textContent = `${l.wpm} WPM`;
+      li.append(name, bar, wpm);
+      return li;
+    }),
+  );
+
+  // Conquistas: só em partida que vale (treino e automação ficam de fora).
+  const fresh = banned || practice ? [] : earned({ mode, r, x, dailyStreak: runDay ? store.markDaily(runDay) : 0 }, store.achievements);
+  if (fresh.length) store.unlock(fresh.map((a) => a.id));
+  $('unlocked').hidden = !fresh.length;
+  $('unlocked-list').replaceChildren(...fresh.map((a) => badgeItem(a, true)));
+
+  drawCard($('card'), {
+    headline: r.won
+      ? 'Prod salva: campanha zerada'
+      : mode === 'campaign'
+        ? `Fase ${r.stage} de ${STAGES.length}: ${r.stageName}`
+        : practice
+          ? `Treino de ${r.stageName}`
+          : runDay
+            ? `Desafio do dia ${dayLabel(runDay)}`
+            : `${time} de sobrevivência`,
+    tone: r.won ? 'won' : mode === 'campaign' ? 'lost' : 'plain',
+    mode: MODE_NAME[mode],
+    score: r.score.toLocaleString('pt-BR'),
+    stats: [['WPM', String(r.wpm)], ['precisão', `${r.accuracy}%`], ['maior sequência', String(r.maxStreak)]],
+    who: name,
+    site: url.replace(/^https?:\/\//, '').replace(/\/$/, ''),
+  });
+  $('card-note').textContent = 'Cole a imagem no post para mostrar o resultado.';
 
   screen = 'result';
   view.resetFx();
@@ -311,6 +374,41 @@ async function renderRank() {
   });
 }
 
+// ---------- treino e conquistas ----------
+
+function renderPractice() {
+  $('practice-list').replaceChildren(
+    ...STAGES.map((s, i) => {
+      const b = document.createElement('button');
+      b.textContent = s.name;
+      b.style.setProperty('--lang', s.color);
+      b.onclick = () => start('practice', i);
+      return b;
+    }),
+  );
+}
+
+function badgeItem(a, have) {
+  const li = document.createElement('li');
+  li.className = have ? 'have' : '';
+  const name = document.createElement('strong');
+  name.textContent = a.name;
+  const desc = document.createElement('span');
+  desc.textContent = a.desc;
+  li.append(name, desc);
+  return li;
+}
+
+function renderBadges() {
+  const have = store.achievements;
+  $('badges-lede').textContent = `${Object.keys(have).length} de ${ACHIEVEMENTS.length} desbloqueadas neste navegador.`;
+  $('badges-list').replaceChildren(...ACHIEVEMENTS.map((a) => badgeItem(a, !!have[a.id])));
+}
+
+function paintBadgeCount() {
+  $('badges-count').textContent = `${Object.keys(store.achievements).length}/${ACHIEVEMENTS.length}`;
+}
+
 // ---------- entrada ----------
 
 const input = createInput(kbd, {
@@ -343,7 +441,7 @@ document.addEventListener('visibilitychange', () => document.hidden && pause());
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (screen === 'paused') resume();
-  else if (screen === 'result' || screen === 'rank') toMenu();
+  else if (['result', 'rank', 'practice', 'badges'].includes(screen)) toMenu();
 });
 
 $('btn-campaign').onclick = () => start('campaign');
@@ -356,6 +454,32 @@ $('btn-rank').onclick = async () => {
   $('btn-rank-back').focus();
 };
 $('btn-rank-back').onclick = toMenu;
+$('btn-practice').onclick = () => {
+  renderPractice();
+  screen = 'practice';
+  show('practice');
+  $('practice-list').children[practiceStage].focus();
+};
+$('btn-practice-back').onclick = toMenu;
+$('btn-badges').onclick = () => {
+  renderBadges();
+  screen = 'badges';
+  show('badges');
+  $('btn-badges-back').focus();
+};
+$('btn-badges-back').onclick = toMenu;
+$('btn-card-copy').onclick = async () => {
+  try {
+    await copyCard($('card'));
+    $('card-note').textContent = 'Imagem copiada: cole no post do X.';
+  } catch {
+    $('card-note').textContent = 'Este navegador não deixa copiar imagem: use "Baixar imagem".';
+  }
+};
+$('btn-card-save').onclick = async () => {
+  await downloadCard($('card'), 'hotfix-resultado.png');
+  $('card-note').textContent = 'Imagem baixada: anexe ao post do X.';
+};
 $('btn-resume').onclick = resume;
 $('btn-restart').onclick = () => start(mode);
 $('btn-quit').onclick = toMenu;
@@ -375,8 +499,12 @@ soundBtn.onclick = () => {
   paintSound();
 };
 paintSound();
+$('campaign-note').textContent = `${STAGES.length} fases, de HTML até Rust`;
+// Só em localhost com ?debug=1: deixa inspecionar a partida pelo console.
+if (CONFIG.debug) globalThis.__hotfix = { get sim() { return sim; } };
 paintAccount();
 paintDaily();
+paintBadgeCount();
 loadAccount();
 mountDecoys($('lanes'));
 
@@ -384,12 +512,18 @@ mountDecoys($('lanes'));
 
 function playSounds(events) {
   for (const ev of events) {
+    xray.feed(ev);
     if (ev.type === 'hit') audio.hit(ev.streak);
     else if (ev.type === 'miss') audio.miss();
     else if (ev.type === 'kill' && !ev.blasted) audio.kill();
     else if (ev.type === 'breach') audio.breach();
     else if (ev.type === 'blast' && ev.strip > 0) audio.blast();
     else if (ev.type === 'stageClear') audio.clear();
+    else if (ev.type === 'boon') audio.boon();
+    else if (ev.type === 'boss') audio.boss();
+    else if (ev.type === 'bossLine') audio.kill();
+    else if (ev.type === 'bossKill') audio.blast();
+    else if (ev.type === 'bossBreach') audio.breach();
     else if (ev.type === 'trapTyped') {
       audio.trap();
       guard.trapTyped();

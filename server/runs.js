@@ -8,6 +8,7 @@ import { currentUser } from './auth.js';
 import { HttpError, json, readJson } from './util.js';
 import { judgeRun } from '../src/logcheck.js';
 import { dayKey, msToReset, simMode } from '../src/daily.js';
+import { SIM_VERSION } from '../src/sim.js';
 
 const STATUS = { human: 'accepted', suspect: 'review', bot: 'rejected' };
 const MODES = ['campaign', 'endless', 'daily'];
@@ -44,6 +45,13 @@ export async function submitRun(req, res, id) {
   if (!run || run.user_id !== user.id) throw new HttpError(404, 'partida não encontrada');
   if (run.status !== 'issued') throw new HttpError(409, 'partida já encerrada');
 
+  // Aba aberta desde antes de uma atualização: o log foi jogado com outras
+  // regras e não bate com a simulação daqui.
+  if (body.sim !== SIM_VERSION) {
+    db.finishRun(id, 'rejected', null, { error: 'versão antiga' }, null);
+    return json(res, 200, { status: 'rejected', reason: 'o jogo foi atualizado; recarregue a página e jogue de novo' });
+  }
+
   const client = body.client && typeof body.client === 'object' ? { verdict: body.client.verdict } : null;
   const verdict = judgeRun({ mode: simMode(run.mode), seed: run.seed, log: body.log, ticks: body.ticks, elapsedMs: Date.now() - run.issued_at, client });
   if (!verdict.ok) {
@@ -62,7 +70,7 @@ export async function submitRun(req, res, id) {
     flags.soft = [...flags.soft, `log idêntico ao de @${twin}`];
     if (status === 'accepted') status = 'review';
   }
-  if (!db.finishRun(id, status, verdict.summary, flags, log, logHash)) throw new HttpError(409, 'partida já encerrada');
+  if (!db.finishRun(id, status, verdict.summary, flags, log, logHash, SIM_VERSION)) throw new HttpError(409, 'partida já encerrada');
   json(res, 200, {
     status,
     score: verdict.summary.score,
