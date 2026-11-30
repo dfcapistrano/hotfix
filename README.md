@@ -129,6 +129,10 @@ Os jogadores de teste ficam em `test/helpers.js`: um que não digita, um metrôn
 
 Se o jogo estiver só como arquivos (sem `/api`), as chamadas falham e o cliente trata como `null` (`src/api.js`). Não há ranking global: vale o ranking local deste navegador (`localStorage`).
 
+## Segurança
+
+Falha de segurança ou forma de burlar o anti-trapaça: relate em privado, como descrito no [SECURITY.md](SECURITY.md). Não abra issue pública.
+
 ## Estrutura
 
 ```
@@ -141,4 +145,11 @@ deploy/             deploy.sh e Caddy
 Dockerfile
 docker-compose.yml
 .env.example
+AGENTS.md           guia para agentes de código
+SECURITY.md         como relatar falhas
+LICENSE
 ```
+
+## Licença
+
+[MIT](LICENSE).

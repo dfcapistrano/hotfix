@@ -2,7 +2,7 @@
 
 ## Não versionado, 30/11/2026
 
-- [#10](https://github.com/dfcapistrano/hotfix/pull/10) Limites contra abuso no envio de partidas, faxina do banco (`LOG_KEEP`), entrada validada, cache do ranking, `AGENTS.md`, testes automatizados (`npm test`) e CI
+- [#10](https://github.com/dfcapistrano/hotfix/pull/10) Limites contra abuso no envio de partidas, faxina do banco (`LOG_KEEP`), entrada validada, cache do ranking, `AGENTS.md`, testes automatizados (`npm test`), CI, licença MIT e `SECURITY.md`
 - [#7](https://github.com/dfcapistrano/hotfix/pull/7) Patrocínio em texto no menu e no resultado, via `CONFIG.sponsor`
 - [#6](https://github.com/dfcapistrano/hotfix/pull/6) Calibração com partidas reais (`npm run review calibrar`), relógio que não atrasa em máquina lenta, teclas injetadas no instante certo
 - [#5](https://github.com/dfcapistrano/hotfix/pull/5) Atlas de glifos no canvas, fantasmas-isca e checagem de ambiente

@@ -19,6 +19,7 @@ Não há build, lint nem formatador. Node 22.13 ou mais novo, **sem dependência
 - `server/`: HTTP (`index.js`), login pelo X (`auth.js`), partidas e ranking (`runs.js`), juiz (`judge.js`), calibração (`calibrate.js`), revisão manual (`review.js`), banco (`db.js`).
 - `test/`: um arquivo por área e os jogadores de teste em `helpers.js`. A tabela do README diz o que cada um cobre.
 - `deploy/`: script de publicação e cópia da configuração do Caddy.
+- `SECURITY.md`: como se relata falha. Não descreva falha de segurança nem bypass do anti-trapaça em issue, PR ou commit públicos antes da correção.
 
 ## Invariantes
 
