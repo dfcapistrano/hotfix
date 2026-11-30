@@ -1,8 +1,13 @@
 // Desenho no canvas. O texto dos inimigos só existe aqui, como pixels:
 // não há nó de DOM com as palavras para um script raspar.
+//
+// O código que o jogador digita também não passa por fillText: cada caractere
+// é copiado de um atlas de glifos com drawImage. Quem intercepta fillText para
+// ler a partida só enxerga o placar, os avisos e os fantasmas (textos-isca
+// desenhados e apagados no mesmo quadro, que nunca aparecem na tela).
 
 import { FIELD, BOSS, laneY, gradeFor, TICK_RATE } from './sim.js';
-import { STAGES } from './content.js';
+import { STAGES, DECOYS } from './content.js';
 
 const W = FIELD.w;
 const H = FIELD.h;
@@ -11,6 +16,10 @@ const C = { ink: '#151433', deep: '#0e0d26', slate: '#1f1e47', line: '#3a3985', 
 const MONO = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 const DISPLAY = '"Jersey 10", "JetBrains Mono", ui-monospace, monospace';
 const LANG = Object.fromEntries(STAGES.map((s) => [s.id, s]));
+const TYPED = 'rgba(239,233,216,0.2)'; // caractere já digitado
+const IDLE = 'rgba(239,233,216,0.5)'; // linha do chefe que ainda não chegou a vez
+const ASCII = Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i));
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 const BUG = [
   ['..X...X..', '...X.X...', '..XXXXX..', 'X.XXXXX.X', '.XXXXXXX.', 'X.XXXXX.X', '.XXXXXXX.', 'X..XXX..X'],
@@ -40,7 +49,90 @@ export function createRenderer(canvas) {
   };
   resetFx();
 
+  // ---------- atlas de glifos ----------
+
+  // Um atlas por (tamanho, cor), na resolução da tela. A ordem dos glifos é
+  // sorteada a cada atlas: a posição de onde um drawImage copia não diz qual
+  // caractere é sem ter acompanhado também a montagem.
+  const atlases = new Map();
+  let tx = 0; // translação atual do canvas, em pixels do dispositivo
+  let ty = 0;
+  function atlas(size, color, cw) {
+    const key = `${size}|${color}`;
+    let a = atlases.get(key);
+    if (a) return a;
+    const k = dpr * scale;
+    const cellW = Math.ceil((cw + 4) * k);
+    const cellH = Math.ceil(size * 1.5 * k);
+    const cols = 16;
+    const order = [...ASCII].sort(() => Math.random() - 0.5);
+    const cv = document.createElement('canvas');
+    cv.width = cols * cellW;
+    cv.height = Math.ceil(order.length / cols) * cellH;
+    const g = cv.getContext('2d');
+    g.font = `600 ${size * k}px ${MONO}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = color;
+    const at = new Map();
+    order.forEach((ch, i) => {
+      const x = (i % cols) * cellW;
+      const y = Math.floor(i / cols) * cellH;
+      g.fillText(ch, x + cellW / 2, y + cellH / 2);
+      at.set(ch, [x, y]);
+    });
+    a = { cv, at, cellW, cellH, w: cellW / k, h: cellH / k };
+    atlases.set(key, a);
+    return a;
+  }
+  // Desenha um caractere do código centrado em (cx, cy), copiando do atlas.
+  function glyph(ch, cx, cy, size, color, cw) {
+    const a = atlas(size, color, cw);
+    const cell = a.at.get(ch);
+    if (!cell) {
+      // fora do ASCII (não acontece com o conteúdo atual): texto comum
+      ctx.font = `600 ${size}px ${MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = color;
+      ctx.fillText(ch, cx, cy);
+      return;
+    }
+    // Encaixa no pixel do dispositivo: a cópia sai 1:1 e a letra não borra.
+    const k = dpr * scale;
+    const gx = (Math.round((cx - a.w / 2) * k + tx) - tx) / k;
+    const gy = (Math.round((cy - a.h / 2) * k + ty) - ty) / k;
+    ctx.drawImage(a.cv, cell[0], cell[1], a.cellW, a.cellH, gx, gy, a.w, a.h);
+  }
+  // A fonte chega depois do primeiro quadro: os atlas feitos antes ficaram com a fonte reserva.
+  document.fonts?.ready.then(() => atlases.clear());
+  document.fonts?.addEventListener?.('loadingdone', () => atlases.clear());
+
+  // ---------- fantasmas ----------
+
+  // Textos-isca que andam pelas pistas como se fossem bugs, desenhados com
+  // fillText do jeito que o jogo desenhava o código e apagados logo em
+  // seguida pelo fundo do quadro. Ninguém os vê; quem digita um deles estava
+  // lendo as chamadas do canvas, e o servidor reconhece a isca no log.
+  const ghosts = [];
+  let ghostAt = 0;
+  function drawGhosts(now) {
+    const dt = Math.min(0.1, (now - ghostAt) / 1000);
+    ghostAt = now;
+    while (ghosts.length < 3) ghosts.push({ text: pick(DECOYS), lane: Math.floor(Math.random() * FIELD.lanes), x: W + 10 + Math.random() * 300, speed: 70 + Math.random() * 70 });
+    ctx.font = `600 21px ${MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = C.paper;
+    for (const g of ghosts) {
+      g.x -= g.speed * dt;
+      for (let i = 0; i < g.text.length; i++) if (g.text[i] !== ' ') ctx.fillText(g.text[i], g.x + 14 + i * CW + CW / 2, laneY(g.lane) + 1);
+    }
+    for (let i = ghosts.length - 1; i >= 0; i--) if (ghosts[i].x <= FIELD.baseX) ghosts.splice(i, 1);
+  }
+
   const resize = () => {
+    atlases.clear();
     dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = canvas.clientWidth || 1;
     const h = canvas.clientHeight || 1;
@@ -209,21 +301,17 @@ export function createRenderer(canvas) {
   // Uma linha de código: o que já foi digitado some, o próximo caractere do
   // alvo ganha o cursor. `live` = é a linha que o jogador pode digitar agora.
   function drawText(text, x, y, progress, { target, hi, ink = C.paper, live = true }) {
-    ctx.font = `600 21px ${MONO}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     for (let i = 0; i < text.length; i++) {
       const cx = x + 14 + i * CW + CW / 2;
       const ch = text[i];
       const next = live && target && i === progress;
+      let color = live ? ink : IDLE;
       if (next) {
         ctx.fillStyle = hi;
         ctx.fillRect(cx - CW / 2, y - 13, CW, 26);
-        ctx.fillStyle = C.ink;
+        color = C.ink;
       } else if (i < progress) {
-        ctx.fillStyle = 'rgba(239,233,216,0.2)';
-      } else {
-        ctx.fillStyle = live ? ink : 'rgba(239,233,216,0.5)';
+        color = TYPED;
       }
       if (ch === ' ') {
         if (i >= progress && !next) {
@@ -232,7 +320,7 @@ export function createRenderer(canvas) {
         }
         continue;
       }
-      ctx.fillText(ch, cx, y + 1);
+      glyph(ch, cx, y + 1, 21, color, CW);
     }
   }
 
@@ -438,18 +526,16 @@ export function createRenderer(canvas) {
     ctx.fillText('prod $', x, 661);
     x += cw * 7;
     const blink = Math.floor(now / 420) % 2 === 0;
-    ctx.textAlign = 'center';
     if (t) {
       for (let i = 0; i < t.text.length; i++) {
         const cx = x + i * cw + cw / 2;
+        let color = i < t.progress ? tone : IDLE;
         if (i === t.progress) {
           ctx.fillStyle = tone;
           ctx.fillRect(cx - cw / 2, 646, cw, 30);
-          ctx.fillStyle = C.ink;
-        } else {
-          ctx.fillStyle = i < t.progress ? tone : 'rgba(239,233,216,0.5)';
+          color = C.ink;
         }
-        if (t.text[i] !== ' ') ctx.fillText(t.text[i], cx, 662);
+        if (t.text[i] !== ' ') glyph(t.text[i], cx, 662, 24, color, cw);
       }
     } else if (blink) {
       ctx.fillStyle = C.amber;
@@ -515,6 +601,9 @@ export function createRenderer(canvas) {
   }
 
   function draw(sim, now, { attract = false } = {}) {
+    // Os fantasmas entram antes do fundo, que os apaga neste mesmo quadro.
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, ox * dpr, oy * dpr);
+    drawGhosts(now);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = C.ink;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -525,7 +614,9 @@ export function createRenderer(canvas) {
       sx = (Math.random() - 0.5) * 16 * k;
       sy = (Math.random() - 0.5) * 16 * k;
     }
-    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, (ox + sx * scale) * dpr, (oy + sy * scale) * dpr);
+    tx = (ox + sx * scale) * dpr;
+    ty = (oy + sy * scale) * dpr;
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, tx, ty);
     drawField(now, sim.frozen > 0);
     drawBase(sim, now);
     for (const e of sim.enemies) if (e.alive) drawEnemy(e, sim, now);

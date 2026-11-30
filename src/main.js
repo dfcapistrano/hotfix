@@ -2,7 +2,7 @@ import { Sim, RELEASE, TICK_RATE, SIM_VERSION, CHECKPOINT_TICKS } from './sim.js
 import { STAGES } from './content.js';
 import { createRenderer } from './render.js';
 import { createInput } from './input.js';
-import { createAntiCheat, mountDecoys } from './anticheat.js';
+import { createAntiCheat, mountDecoys, watchCanvas } from './anticheat.js';
 import { createAudio } from './audio.js';
 import { store } from './storage.js';
 import { api } from './api.js';
@@ -24,6 +24,7 @@ const VERDICT = {
 const canvas = $('game');
 const kbd = $('kbd');
 const view = createRenderer(canvas);
+const canvasWatch = watchCanvas(canvas);
 const audio = createAudio();
 audio.on = store.sound;
 
@@ -158,7 +159,7 @@ async function start(nextMode, stage = practiceStage) {
   }
   sim = new Sim({ mode: simMode(mode), seed, stage: practiceStage });
   view.setDaily(runDay && dayLabel(runDay));
-  guard = createAntiCheat();
+  guard = createAntiCheat(canvasWatch);
   xray = createXray();
   checkpoint = { sent: 0, busy: false, next: CHECKPOINT_TICKS };
   view.resetFx();
