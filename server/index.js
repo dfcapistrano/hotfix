@@ -7,7 +7,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentUser, devLogin, finishLogin, loginMode, logout, startLogin } from './auth.js';
-import { daily, issueRun, leaderboard, submitRun } from './runs.js';
+import { checkpointRun, daily, issueRun, leaderboard, submitRun } from './runs.js';
 import { HttpError, PORT, PUBLIC_URL, json } from './util.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
@@ -73,6 +73,8 @@ async function route(req, res) {
   if (is('POST', '/api/runs')) return issueRun(req, res);
   const submit = req.method === 'POST' && path.match(/^\/api\/runs\/([0-9a-f-]{36})$/);
   if (submit) return submitRun(req, res, submit[1]);
+  const checkpoint = req.method === 'POST' && path.match(/^\/api\/runs\/([0-9a-f-]{36})\/checkpoint$/);
+  if (checkpoint) return checkpointRun(req, res, checkpoint[1]);
   throw new HttpError(404, 'não encontrado');
 }
 

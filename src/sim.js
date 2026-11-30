@@ -13,6 +13,9 @@ import { STAGES, TRAPS, BOONS } from './content.js';
 export const SIM_VERSION = 2;
 
 export const TICK_RATE = 60;
+// De quanto em quanto tempo de jogo o cliente manda ao servidor o trecho do
+// log que acabou de acontecer (ponto de controle), em partida que vale ranking.
+export const CHECKPOINT_TICKS = 10 * TICK_RATE;
 const DT = 1 / TICK_RATE;
 
 export const FIELD = { w: 1280, h: 720, baseX: 168, laneTop: 128, laneGap: 54, lanes: 9, charW: 12.6 };
