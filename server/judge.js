@@ -278,7 +278,7 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   else if (summary.trapsTyped === 2) soft.push('digitou armadilhas');
   const typed = keys.map(([, ch]) => ch).join('');
   if (typed.includes(CANARY)) hard.push('digitou a isca para agentes');
-  if (DECOYS.some((d) => typed.includes(d))) hard.push('digitou texto que só existe no DOM');
+  if (DECOYS.some((d) => typed.includes(d))) hard.push('digitou uma isca que não aparece na tela');
 
   // 6. o que o navegador viu
   if (client?.verdict === 'bot') hard.push('o navegador detectou automação');

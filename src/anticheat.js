@@ -158,7 +158,7 @@ export function createAntiCheat(env = null) {
       const hard = [];
       const soft = [];
       if (d.canary) hard.push('digitou a isca para agentes');
-      if (d.decoy) hard.push('digitou texto que só existe no DOM');
+      if (d.decoy) hard.push('digitou uma isca que não aparece na tela');
       if (d.untrusted >= 3) hard.push('eventos de teclado sintéticos');
       if (d.trapsTyped >= 3) hard.push('digitou armadilhas repetidamente');
       if (n >= 150 && cv !== null && cv < 0.12) hard.push('ritmo de máquina');
