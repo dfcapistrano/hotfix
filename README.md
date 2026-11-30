@@ -1,0 +1,119 @@
+# Hotfix
+
+Typing defense para devs: digite o código que os bugs carregam antes que cheguem à produção.
+
+A partida é uma simulação determinística (`src/sim.js`): com modo, seed e log de teclas, qualquer máquina chega ao mesmo placar. O servidor refaz a partida e só então aceita o ranking global.
+
+## Requisitos
+
+- Node.js >= 22.13 (`package.json` `engines`; o banco usa `node:sqlite`)
+- Sem dependências npm
+
+## Como rodar
+
+```bash
+cp .env.example .env
+npm start
+```
+
+O servidor escuta na porta **5173** por padrão (`PORT` em `server/util.js`). Abra http://localhost:5173.
+
+## Scripts
+
+| Comando | O que faz |
+| --- | --- |
+| `npm start` | Sobe o servidor (`server/index.js`) |
+| `npm run review` | Lista as partidas em revisão |
+| `npm run review metricas [n]` | Métricas das últimas n partidas (padrão **30**) |
+| `npm run review calibrar [n]` | Julga de novo as últimas n partidas já julgadas (padrão **2000**) da versão atual da simulação e imprime a linha `JUDGE_TUNING` |
+| `npm run review aceitar <id>` | Libera a partida no ranking |
+| `npm run review recusar <id>` | Tira a partida do ranking |
+
+## Docker
+
+```bash
+docker compose up -d --build
+```
+
+O app fica em **127.0.0.1:3040** (contêiner na porta 3000). Para publicar na VPS: `./deploy/deploy.sh`.
+
+## Modos e regras
+
+Números abaixo saem de `src/sim.js`, `src/content.js` e `src/daily.js`. Integridade da prod começa em **100**.
+
+**Campanha.** 13 fases em `STAGES`: HTML, CSS, JavaScript, Git, Bash, Python, SQL, TypeScript, Docker/K8s, Go, C, Regex, Rust. No fim de cada fase entra um chefe (incidente da linguagem). Se ele chegar à prod, tira **35**.
+
+**Desafio do dia.** Mesmas regras do infinito, com seed compartilhada. O dia vira à meia-noite de Brasília (`America/Sao_Paulo`). Com servidor, a seed é sorteada no primeiro pedido do dia; sem servidor, sai da data.
+
+**Infinito.** Linguagens se misturam até a prod cair. Começa com 3 desbloqueadas; a cada **22 s** de jogo pode entrar mais uma, até as 13.
+
+**Treino.** Uma fase só, sem chefe, sem ranking e sem conquistas. O servidor nem emite partida.
+
+**Combo.** Só em funções (snippets). O alcance depende do ritmo desde a mira (`gradeFor`): menos de 10 caracteres, ou ritmo abaixo de **3,8 cps**, não arranca nada (nota C). **B** (≥ 3,8 cps) arranca 4 caracteres de cada bug; **A** (≥ 5,5) arranca 8; **S** (≥ 7,5) limpa os bugs da tela. Armadilhas, comandos do bem e o chefe não entram no combo.
+
+**Armadilhas (vermelho, com caveira).** Não digite. Se passarem da base, não causam dano. Se você digitar até o fim, tira **15** da prod.
+
+**Comandos do bem (verde).** Digite até o fim.
+
+- Cura **14** da prod: `git revert HEAD`, `kubectl rollout undo`, `git checkout stable`
+- Para os bugs por **4 s**: `git stash`, `docker pause bugs`, `kill -STOP %1`
+
+## Configuração do site
+
+Em `src/config.js` (`CONFIG`):
+
+- `supportUrl` — link “Pague um café”. Vazio ou com `SEU_USUARIO` esconde o link
+- `sponsor` — `{ name, tagline, url }` no menu e no resultado. Só aparece com nome e url `https://`
+- `siteUrl` — endereço no texto de compartilhar. Vazio = endereço atual
+- `debug` — em `localhost` ou `127.0.0.1` com `?debug=1`, mostra as métricas anti-bot no resultado
+
+## Variáveis de ambiente
+
+Copie `.env.example` para `.env`. As que o código lê:
+
+| Variável | Uso |
+| --- | --- |
+| `PUBLIC_URL` | Endereço público, sem barra no fim (callback OAuth) |
+| `PORT` | Porta HTTP (padrão 5173) |
+| `X_CLIENT_ID` / `X_CLIENT_SECRET` | App do X (OAuth 2.0) |
+| `SESSION_SECRET` | Assina cookies. Obrigatório em produção |
+| `DB_PATH` | Arquivo SQLite (padrão `data/hotfix.db`) |
+| `JUDGE_TUNING` | JSON com limiares de `server/judge.js` |
+| `NODE_ENV` | `production` exige `SESSION_SECRET` e desliga o login de teste |
+| `HOTFIX_DEV_LOGIN` | `1` liga login de teste. Ignorado quando `X_CLIENT_ID` e `X_CLIENT_SECRET` estão definidos, ou em produção |
+
+## Resumo da API
+
+Rotas em `server/index.js`:
+
+| Método | Caminho | Função |
+| --- | --- | --- |
+| `GET` | `/api/me` | Usuário da sessão e modo de login (`x`, `dev` ou `off`) |
+| `GET` | `/api/auth/x/login` | Começa o OAuth do X |
+| `GET` | `/api/auth/x/callback` | Termina o OAuth |
+| `POST` | `/api/auth/dev` | Login de teste |
+| `POST` | `/api/auth/logout` | Encerra a sessão |
+| `GET` | `/api/leaderboard` | Ranking (`?mode=campaign\|endless\|daily`) |
+| `GET` | `/api/daily` | Seed, virada e placar do desafio de hoje |
+| `POST` | `/api/runs` | Emite partida (seed). Modos: `campaign`, `endless`, `daily` |
+| `POST` | `/api/runs/:id` | Envia o log; o servidor refaz e julga |
+| `POST` | `/api/runs/:id/checkpoint` | Ponto de controle a cada **10 s** de jogo |
+
+Arquivos públicos: `/`, `/index.html`, `/styles.css` e `/src/*.js`. `server/`, `.env` e `data/` não são servidos.
+
+## Modo estático
+
+Se o jogo estiver só como arquivos (sem `/api`), as chamadas falham e o cliente trata como `null` (`src/api.js`). Não há ranking global: vale o ranking local deste navegador (`localStorage`).
+
+## Estrutura
+
+```
+index.html          página
+styles.css
+src/                cliente e simulação
+server/             HTTP, auth, ranking, juiz, revisão
+deploy/             deploy.sh e Caddy
+Dockerfile
+docker-compose.yml
+.env.example
+```

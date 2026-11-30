@@ -1,0 +1,15 @@
+# Changelog
+
+## Não versionado, 30/11/2026
+
+- [#7](https://github.com/dfcapistrano/hotfix/pull/7) Patrocínio em texto no menu e no resultado, via `CONFIG.sponsor`
+- [#6](https://github.com/dfcapistrano/hotfix/pull/6) Calibração com partidas reais (`npm run review calibrar`), relógio que não atrasa em máquina lenta, teclas injetadas no instante certo
+- [#5](https://github.com/dfcapistrano/hotfix/pull/5) Atlas de glifos no canvas, fantasmas-isca e checagem de ambiente
+- [#4](https://github.com/dfcapistrano/hotfix/pull/4) Pontos de controle a cada 10 s (`POST /api/runs/:id/checkpoint`)
+- [#3](https://github.com/dfcapistrano/hotfix/pull/3) Detecção de bots só no servidor (`server/judge.js`), `JUDGE_TUNING` e sinais novos
+- [#2](https://github.com/dfcapistrano/hotfix/pull/2) Comandos do bem, chefes, treino, raio-x, conquistas, cartão de compartilhar e três fases novas (13 no total)
+- [#1](https://github.com/dfcapistrano/hotfix/pull/1) Desafio do dia com seed compartilhada e ranking que vira à meia-noite de Brasília
+
+## Inicial, 29/11/2026
+
+Jogo de digitação com campanha, infinito, combos, armadilhas, ranking global, login pelo X e deploy em Docker.
