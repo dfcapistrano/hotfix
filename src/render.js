@@ -1,7 +1,7 @@
 // Desenho no canvas. O texto dos inimigos só existe aqui, como pixels:
 // não há nó de DOM com as palavras para um script raspar.
 
-import { FIELD, laneY, gradeFor, TICK_RATE } from './sim.js';
+import { FIELD, BOSS, laneY, gradeFor, TICK_RATE } from './sim.js';
 import { STAGES } from './content.js';
 
 const W = FIELD.w;
@@ -16,6 +16,7 @@ const BUG = [
   ['..X...X..', '...X.X...', '..XXXXX..', 'X.XXXXX.X', '.XXXXXXX.', 'X.XXXXX.X', '.XXXXXXX.', 'X..XXX..X'],
   ['..X...X..', '...X.X...', '..XXXXX..', '.XXXXXXX.', 'X.XXXXX.X', '.XXXXXXX.', 'X.XXXXX.X', '.X.XXX.X.'],
 ];
+const PLUS = ['...XXX...', '...XXX...', '...XXX...', 'XXXXXXXXX', 'XXXXXXXXX', '...XXX...', '...XXX...', '...XXX...'];
 const SKULL = ['.XXXXXXX.', 'XXXXXXXXX', 'X..XXX..X', 'X..XXX..X', 'XXXX.XXXX', '.XXXXXXX.', '.X.X.X.X.', '.X.X.X.X.'];
 
 const COMBO_TEXT = {
@@ -80,6 +81,35 @@ export function createRenderer(canvas) {
           if (ev.strip > 0) fx.rings.push({ x: ev.x, y: ev.y, t: now });
           fx.banner = { title: `combo ${ev.grade}`, sub: COMBO_TEXT[ev.grade], color: ev.strip > 0 ? C.mint : C.dim, t: now, dur: 1500, size: 96 };
           break;
+        case 'bossLine':
+          for (let i = 0; i < ev.text.length; i++) {
+            if (ev.text[i] === ' ') continue;
+            fx.parts.push({ ch: ev.text[i], x: ev.x + 14 + i * CW, y: ev.y, vx: 40 + Math.random() * 220, vy: -160 + Math.random() * 240, t: now, color: LANG[ev.lang]?.color || C.paper });
+          }
+          fx.floats.push({ text: `+${ev.gain}`, x: ev.x + 20, y: ev.y - 26, t: now, color: C.amber });
+          break;
+        case 'boss':
+          fx.banner = { title: 'incidente', sub: `${ev.name}: digite as linhas antes que chegue à prod`, color: C.alert, t: now, dur: 2600, size: 130 };
+          break;
+        case 'bossKill':
+          fx.rings.push({ x: ev.x, y: ev.y, t: now });
+          fx.banner = { title: 'incidente resolvido', sub: `${ev.name}: +${ev.bonus.toLocaleString('pt-BR')}`, color: C.mint, t: now, dur: 1800, size: 96 };
+          break;
+        case 'bossBreach':
+          fx.shakeAt = now;
+          fx.hurtAt = now;
+          fx.banner = { title: 'incidente em prod', sub: `${ev.name} chegou à produção`, color: C.alert, t: now, dur: 1800, size: 96 };
+          break;
+        case 'boon':
+          fx.floats.push({ text: ev.effect === 'heal' ? `prod +${ev.heal}%` : 'bugs congelados', x: ev.x + 20, y: ev.y - 26, t: now, color: C.mint });
+          fx.toast =
+            ev.effect === 'heal'
+              ? { text: `${ev.text}: a prod recuperou ${ev.heal}%.`, t: now, dur: 2600, color: C.mint }
+              : { text: `${ev.text}: bugs parados por ${ev.seconds} s.`, t: now, dur: ev.seconds * 1000, color: C.mint };
+          break;
+        case 'boonIntro':
+          fx.toast = { text: 'Comando em verde é do bem: digite até o fim para recuperar a prod ou parar os bugs.', t: now, dur: 6500, color: C.mint };
+          break;
         case 'breach':
           fx.shakeAt = now;
           fx.hurtAt = now;
@@ -103,9 +133,11 @@ export function createRenderer(canvas) {
           fx.banner =
             ev.mode === 'campaign'
               ? { title: STAGES[ev.index].name, sub: `fase ${ev.index + 1} de ${STAGES.length}`, color: STAGES[ev.index].color, t: now, dur: 2300, size: 150 }
-              : daily
-                ? { title: 'Desafio do dia', sub: `${daily}: a mesma partida para todo mundo`, color: C.amber, t: now, dur: 2300, size: 120 }
-                : { title: 'Modo infinito', sub: 'todas as linguagens, cada vez mais rápido', color: C.amber, t: now, dur: 2300, size: 120 };
+              : ev.mode === 'practice'
+                ? { title: STAGES[ev.index].name, sub: 'treino: não vale ranking', color: STAGES[ev.index].color, t: now, dur: 2300, size: 150 }
+                : daily
+                  ? { title: 'Desafio do dia', sub: `${daily}: a mesma partida para todo mundo`, color: C.amber, t: now, dur: 2300, size: 120 }
+                  : { title: 'Modo infinito', sub: 'todas as linguagens, cada vez mais rápido', color: C.amber, t: now, dur: 2300, size: 120 };
           break;
         case 'gameover':
           fx.banner = { title: 'a prod caiu', sub: '', color: C.alert, t: now, dur: 4000, size: 150 };
@@ -124,12 +156,16 @@ export function createRenderer(canvas) {
     for (let r = 0; r < rows.length; r++) for (let c = 0; c < rows[r].length; c++) if (rows[r][c] === 'X') ctx.fillRect(x + c * px, y + r * px, px, px);
   }
 
-  function drawField(now) {
-    ctx.strokeStyle = C.line;
+  function drawField(now, frozen) {
+    if (frozen) {
+      ctx.fillStyle = 'rgba(110,240,194,0.07)';
+      ctx.fillRect(FIELD.baseX, laneY(0) - 28, W - FIELD.baseX + 4000, laneY(FIELD.lanes - 1) - laneY(0) + 56);
+    }
+    ctx.strokeStyle = frozen ? C.mint : C.line;
     ctx.globalAlpha = 0.45;
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 13]);
-    ctx.lineDashOffset = reduceMotion ? 0 : (now / 40) % 16;
+    ctx.lineDashOffset = reduceMotion || frozen ? 0 : (now / 40) % 16;
     ctx.beginPath();
     for (let i = 0; i < FIELD.lanes; i++) {
       ctx.moveTo(FIELD.baseX, laneY(i) + 0.5);
@@ -170,48 +206,27 @@ export function createRenderer(canvas) {
     ctx.fillText(`${Math.round(sim.integrity)}%`, 152, 610);
   }
 
-  function drawEnemy(e, sim, now) {
-    const y = laneY(e.lane);
-    const len = e.text.length;
-    const trap = e.kind === 'trap';
-    const snippet = e.kind === 'snippet';
-    const target = e.id === sim.targetId;
-    const color = trap ? C.alert : LANG[e.lang]?.color || C.paper;
-    const h = snippet ? 44 : 36;
-    const fw = len * CW + 28;
-    const top = y - h / 2;
-
-    ctx.fillStyle = trap ? '#3a1226' : C.slate;
-    ctx.fillRect(e.x, top, fw, h);
-    ctx.fillStyle = color;
-    ctx.fillRect(e.x, top, 4, h);
-    ctx.lineWidth = target ? 2.5 : trap ? 1.5 : 1;
-    ctx.strokeStyle = target ? (trap ? C.alert : C.amber) : trap ? C.alert : C.line;
-    if (trap) {
-      ctx.setLineDash([9, 6]);
-      ctx.lineDashOffset = reduceMotion ? 0 : -(now / 50) % 15;
-    }
-    ctx.strokeRect(e.x + 0.5, top + 0.5, fw - 1, h - 1);
-    ctx.setLineDash([]);
-
+  // Uma linha de código: o que já foi digitado some, o próximo caractere do
+  // alvo ganha o cursor. `live` = é a linha que o jogador pode digitar agora.
+  function drawText(text, x, y, progress, { target, hi, ink = C.paper, live = true }) {
     ctx.font = `600 21px ${MONO}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    for (let i = 0; i < len; i++) {
-      const cx = e.x + 14 + i * CW + CW / 2;
-      const ch = e.text[i];
-      const next = target && i === e.progress;
+    for (let i = 0; i < text.length; i++) {
+      const cx = x + 14 + i * CW + CW / 2;
+      const ch = text[i];
+      const next = live && target && i === progress;
       if (next) {
-        ctx.fillStyle = trap ? C.alert : C.amber;
+        ctx.fillStyle = hi;
         ctx.fillRect(cx - CW / 2, y - 13, CW, 26);
         ctx.fillStyle = C.ink;
-      } else if (i < e.progress) {
+      } else if (i < progress) {
         ctx.fillStyle = 'rgba(239,233,216,0.2)';
       } else {
-        ctx.fillStyle = trap ? '#ffa79d' : C.paper;
+        ctx.fillStyle = live ? ink : 'rgba(239,233,216,0.5)';
       }
       if (ch === ' ') {
-        if (i >= e.progress && !next) {
+        if (i >= progress && !next) {
           ctx.fillStyle = 'rgba(155,151,196,0.55)';
           ctx.fillRect(cx - 1.5, y - 1.5, 3, 3);
         }
@@ -219,18 +234,84 @@ export function createRenderer(canvas) {
       }
       ctx.fillText(ch, cx, y + 1);
     }
+  }
+
+  // O chefe: uma caixa com todas as linhas do incidente, digitadas em ordem.
+  function drawBoss(e, sim, now) {
+    const n = e.lines.length;
+    const target = e.id === sim.targetId;
+    const color = LANG[e.lang]?.color || C.paper;
+    const fw = Math.max(...e.lines.map((l) => l.length)) * CW + 28;
+    const h = n * BOSS.lineH + 18;
+    const top = laneY(e.lane) - h / 2;
+
+    ctx.fillStyle = C.deep;
+    ctx.fillRect(e.x, top, fw, h);
+    ctx.fillStyle = color;
+    ctx.fillRect(e.x, top, 6, h);
+    ctx.lineWidth = target ? 3 : 2;
+    ctx.strokeStyle = target ? C.amber : C.alert;
+    ctx.strokeRect(e.x + 0.5, top + 0.5, fw - 1, h - 1);
+
+    for (let i = 0; i < n; i++) {
+      const y = laneY(e.lane) + (i - (n - 1) / 2) * BOSS.lineH;
+      const done = i < e.line;
+      drawText(e.lines[i], e.x, y, done ? e.lines[i].length : i === e.line ? e.progress : 0, { target, hi: C.amber, live: i === e.line });
+    }
+
+    const frame = reduceMotion ? 0 : Math.floor(now / 170 + e.id) % 2;
+    sprite(BUG[frame], e.x + fw + 12, laneY(e.lane) - 24, 6, color);
+
+    ctx.font = `400 12px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = C.alert;
+    ctx.fillText(`incidente: ${e.name} · linha ${e.line + 1} de ${n}`, e.x, top - 6);
+  }
+
+  function drawEnemy(e, sim, now) {
+    if (e.kind === 'boss') return drawBoss(e, sim, now);
+    const y = laneY(e.lane);
+    const len = e.text.length;
+    const trap = e.kind === 'trap';
+    const boon = e.kind === 'boon';
+    const snippet = e.kind === 'snippet';
+    const target = e.id === sim.targetId;
+    const color = trap ? C.alert : boon ? C.mint : LANG[e.lang]?.color || C.paper;
+    const h = snippet ? 44 : 36;
+    const fw = len * CW + 28;
+    const top = y - h / 2;
+
+    ctx.fillStyle = trap ? '#3a1226' : boon ? '#12382f' : C.slate;
+    ctx.fillRect(e.x, top, fw, h);
+    ctx.fillStyle = color;
+    ctx.fillRect(e.x, top, 4, h);
+    ctx.lineWidth = target ? 2.5 : trap || boon ? 1.5 : 1;
+    ctx.strokeStyle = target ? (trap ? C.alert : boon ? C.mint : C.amber) : trap ? C.alert : boon ? C.mint : C.line;
+    if (trap) {
+      ctx.setLineDash([9, 6]);
+      ctx.lineDashOffset = reduceMotion ? 0 : -(now / 50) % 15;
+    }
+    ctx.strokeRect(e.x + 0.5, top + 0.5, fw - 1, h - 1);
+    ctx.setLineDash([]);
+
+    drawText(e.text, e.x, y, e.progress, { target, hi: trap ? C.alert : boon ? C.mint : C.amber, ink: trap ? '#ffa79d' : boon ? '#c9ffe9' : C.paper });
 
     const frame = reduceMotion ? 0 : Math.floor(now / 170 + e.id) % 2;
     if (trap) sprite(SKULL, e.x + fw + 8, y - 12, 3, C.alert);
+    else if (boon) sprite(PLUS, e.x + fw + 8, y - 12, 3, C.mint);
     else sprite(BUG[frame], e.x + fw + 8, y - 12, 3, color);
 
-    if (trap || snippet) {
+    if (trap || snippet || boon) {
       ctx.font = `400 12px ${MONO}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
       if (trap) {
         ctx.fillStyle = C.alert;
         ctx.fillText('armadilha: não digite', e.x, top - 6);
+      } else if (boon) {
+        ctx.fillStyle = C.mint;
+        ctx.fillText(e.effect === 'heal' ? 'do bem: recupera a prod' : 'do bem: para os bugs', e.x, top - 6);
       } else {
         ctx.fillStyle = C.mint;
         const typed = e.progress - e.lockProgress;
@@ -298,17 +379,27 @@ export function createRenderer(canvas) {
     ctx.textAlign = 'left';
     ctx.font = `400 48px ${DISPLAY}`;
     const campaign = sim.mode === 'campaign';
-    ctx.fillStyle = campaign ? sim.stage.color : C.amber;
-    ctx.fillText(campaign ? sim.stage.name : daily ? `Desafio ${daily}` : 'Infinito', 40, 52);
+    const staged = sim.mode !== 'endless'; // campanha e treino mostram a linguagem
+    ctx.fillStyle = staged ? sim.stage.color : C.amber;
+    ctx.fillText(staged ? sim.stage.name : daily ? `Desafio ${daily}` : 'Infinito', 40, 52);
     ctx.font = `400 13px ${MONO}`;
     ctx.fillStyle = C.dim;
     const secs = Math.floor(sim.activeTicks / TICK_RATE);
-    ctx.fillText(campaign ? `fase ${sim.stageIndex + 1} de ${STAGES.length}` : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} de sobrevivência`, 40, 74);
+    const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    const boss = sim.boss;
+    ctx.fillText(campaign ? `fase ${sim.stageIndex + 1} de ${STAGES.length}${boss ? ' · incidente' : ''}` : staged ? `treino · ${clock}` : `${clock} de sobrevivência`, 40, 74);
     if (campaign) {
+      // Na onda a barra enche; no chefe ela mostra quanto do incidente falta.
+      let fill = sim.progress;
+      if (boss) {
+        const total = boss.lines.reduce((n, l) => n + l.length, 0);
+        const typed = boss.lines.slice(0, boss.line).reduce((n, l) => n + l.length, 0) + boss.progress;
+        fill = 1 - typed / total;
+      }
       ctx.fillStyle = C.slate;
       ctx.fillRect(40, 84, 220, 5);
-      ctx.fillStyle = sim.stage.color;
-      ctx.fillRect(40, 84, 220 * sim.progress, 5);
+      ctx.fillStyle = boss ? C.alert : sim.stage.color;
+      ctx.fillRect(40, 84, 220 * fill, 5);
     }
     // centro: placar
     ctx.textAlign = 'center';
@@ -334,7 +425,8 @@ export function createRenderer(canvas) {
     ctx.fillStyle = C.deep;
     ctx.fillRect(40, 632, W - 80, 56);
     ctx.lineWidth = missed ? 3 : 1;
-    ctx.strokeStyle = missed ? C.alert : t ? (t.kind === 'trap' ? C.alert : C.amber) : C.line;
+    const tone = t?.kind === 'trap' ? C.alert : t?.kind === 'boon' ? C.mint : C.amber;
+    ctx.strokeStyle = missed ? C.alert : t ? tone : C.line;
     ctx.strokeRect(40.5, 632.5, W - 81, 55);
 
     const cw = 14.4;
@@ -351,11 +443,11 @@ export function createRenderer(canvas) {
       for (let i = 0; i < t.text.length; i++) {
         const cx = x + i * cw + cw / 2;
         if (i === t.progress) {
-          ctx.fillStyle = t.kind === 'trap' ? C.alert : C.amber;
+          ctx.fillStyle = tone;
           ctx.fillRect(cx - cw / 2, 646, cw, 30);
           ctx.fillStyle = C.ink;
         } else {
-          ctx.fillStyle = i < t.progress ? (t.kind === 'trap' ? C.alert : C.amber) : 'rgba(239,233,216,0.5)';
+          ctx.fillStyle = i < t.progress ? tone : 'rgba(239,233,216,0.5)';
         }
         if (t.text[i] !== ' ') ctx.fillText(t.text[i], cx, 662);
       }
@@ -365,8 +457,16 @@ export function createRenderer(canvas) {
     }
     ctx.font = `400 13px ${MONO}`;
     ctx.textAlign = 'right';
-    ctx.fillStyle = t?.kind === 'trap' ? C.alert : C.dim;
-    const hint = !t ? 'digite o primeiro caractere de um bug para mirar' : t.kind === 'trap' ? 'isto é uma armadilha: esc solta' : 'esc solta o alvo';
+    ctx.fillStyle = t?.kind === 'trap' ? C.alert : t?.kind === 'boon' ? C.mint : C.dim;
+    const hint = !t
+      ? 'digite o primeiro caractere de um bug para mirar'
+      : t.kind === 'trap'
+        ? 'isto é uma armadilha: esc solta'
+        : t.kind === 'boon'
+          ? 'comando do bem: termine para ativar'
+          : t.kind === 'boss'
+            ? `incidente: linha ${t.line + 1} de ${t.lines.length}`
+            : 'esc solta o alvo';
     ctx.fillText(hint, W - 60, 661);
   }
 
@@ -426,7 +526,7 @@ export function createRenderer(canvas) {
       sy = (Math.random() - 0.5) * 16 * k;
     }
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, (ox + sx * scale) * dpr, (oy + sy * scale) * dpr);
-    drawField(now);
+    drawField(now, sim.frozen > 0);
     drawBase(sim, now);
     for (const e of sim.enemies) if (e.alive) drawEnemy(e, sim, now);
     drawFx(now);

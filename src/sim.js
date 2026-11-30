@@ -1,10 +1,16 @@
 // Simulação pura do jogo: sem DOM, sem relógio real, sem Math.random.
+// Além dos bugs comuns há armadilhas (não digitar), comandos do bem (digitar
+// dá um efeito) e, na campanha, um chefe de várias linhas no fim de cada fase.
 // Avança em passos fixos de 1/60 s e registra cada tecla com o tick em que
 // chegou. Com (modo, seed, log) qualquer máquina refaz a partida e chega ao
 // mesmo placar; é isso que o servidor usará para validar o ranking global.
 
 import { makeRng } from './rng.js';
-import { STAGES, TRAPS } from './content.js';
+import { STAGES, TRAPS, BOONS } from './content.js';
+
+// Sobe a cada mudança que faz um mesmo log dar outro placar (regras, conteúdo
+// das fases). O servidor só refaz partidas jogadas na versão que ele roda.
+export const SIM_VERSION = 2;
 
 export const TICK_RATE = 60;
 const DT = 1 / TICK_RATE;
@@ -14,9 +20,23 @@ export const laneY = (lane) => FIELD.laneTop + lane * FIELD.laneGap;
 export const RELEASE = '\u001b';
 
 const DAMAGE = { word: 8, expr: 12, snippet: 22 };
-const SPEED_K = { word: 1, expr: 0.84, snippet: 0.5, trap: 1.12 };
+const SPEED_K = { word: 1, expr: 0.84, snippet: 0.5, trap: 1.12, boon: 0.95 };
 const KILL_K = { word: 5, expr: 8, snippet: 14 };
 const TRAP_DAMAGE = 15;
+// Comandos do bem: quanto curam, quanto tempo congelam e de quanto em quanto aparecem.
+const BOON = { heal: 14, freezeTicks: 4 * TICK_RATE, first: 18, every: 26 };
+// Chefe: dano se chegar à prod, ritmo de bugs menores (fração do cps da fase),
+// folga de digitação que define a velocidade dele e altura de cada linha.
+export const BOSS = { damage: 35, minionCps: 0.3, pace: 0.6, grace: 6, lane: 4, lineH: 30 };
+
+// A curva de dificuldade foi desenhada para 10 fases; com mais fases o índice
+// é esticado para a primeira e a última continuarem nos mesmos extremos.
+const level = (index) => (index * 9) / (STAGES.length - 1);
+
+// Altura do texto que o jogador está digitando: no chefe, a da linha atual.
+export const enemyY = (e) => laneY(e.lane) + (e.kind === 'boss' ? (e.line - (e.lines.length - 1) / 2) * BOSS.lineH : 0);
+// Bugs que precisam sair da tela para a fase acabar.
+const blocking = (e) => e.alive && e.kind !== 'trap' && e.kind !== 'boon';
 const GRADES = [
   { grade: 'S', cps: 7.5, strip: 999, bonus: 1000 },
   { grade: 'A', cps: 5.5, strip: 8, bonus: 500 },
@@ -32,7 +52,8 @@ export function gradeFor(chars, ticks) {
 }
 
 export class Sim {
-  constructor({ mode = 'campaign', seed = 1 } = {}) {
+  // mode: campaign | endless | practice (uma fase só, sem fim e sem chefe)
+  constructor({ mode = 'campaign', seed = 1, stage = 0 } = {}) {
     this.mode = mode;
     this.seed = seed >>> 0;
     this.rng = makeRng(this.seed);
@@ -51,10 +72,13 @@ export class Sim {
     this.done = false;
     this.won = false;
     this.trapSeen = false;
-    this.stats = { correct: 0, errors: 0, kills: 0, trapsTyped: 0, trapsDodged: 0, breaches: 0, grades: { S: 0, A: 0, B: 0, C: 0 } };
+    this.boonSeen = false;
+    this.frozen = 0; // ticks que os bugs ainda ficam parados
+    this.boonTimer = BOON.first;
+    this.stats = { correct: 0, errors: 0, kills: 0, trapsTyped: 0, trapsDodged: 0, breaches: 0, boons: 0, bosses: 0, bossesLost: 0, grades: { S: 0, A: 0, B: 0, C: 0 } };
     this.unlocked = mode === 'endless' ? 3 : 0;
     this.nextSnippetAt = 70;
-    this._beginStage(0);
+    this._beginStage(mode === 'practice' ? Math.min(STAGES.length - 1, Math.max(0, stage | 0)) : 0);
   }
 
   get target() {
@@ -62,6 +86,9 @@ export class Sim {
   }
   get stage() {
     return STAGES[this.stageIndex];
+  }
+  get boss() {
+    return this.enemies.find((e) => e.kind === 'boss' && e.alive) || null;
   }
   get wpm() {
     const min = this.activeTicks / TICK_RATE / 60;
@@ -82,14 +109,16 @@ export class Sim {
       ticks: this.tick,
       score: this.score,
       won: this.won,
-      stage: this.mode === 'campaign' ? this.stageIndex + 1 : this.unlocked,
-      stageName: this.mode === 'campaign' ? this.stage.name : STAGES[this.unlocked - 1].name,
+      stage: this.mode === 'endless' ? this.unlocked : this.stageIndex + 1,
+      stageName: this.mode === 'endless' ? STAGES[this.unlocked - 1].name : this.stage.name,
       seconds: Math.round(this.activeTicks / TICK_RATE),
       wpm: Math.round(this.wpm),
       accuracy: Math.round(this.accuracy * 100),
       maxStreak: this.maxStreak,
       kills: this.stats.kills,
       trapsTyped: this.stats.trapsTyped,
+      boons: this.stats.boons,
+      bosses: this.stats.bosses,
       grades: { ...this.stats.grades },
     };
   }
@@ -108,7 +137,7 @@ export class Sim {
     if (!t) {
       t = this._acquire(ch);
       if (!t) {
-        this._miss();
+        this._miss(null, ch);
         return;
       }
       this.targetId = t.id;
@@ -120,7 +149,7 @@ export class Sim {
       }
     }
     if (t.text[t.progress] === ch) this._hit(t);
-    else this._miss();
+    else this._miss(t, ch);
     this._sweep();
   }
 
@@ -150,20 +179,28 @@ export class Sim {
     this.mult = Math.min(8, 1 + Math.floor(this.streak / 25));
     this.score += 10 * this.mult;
     this.stats.correct++;
-    this.events.push({ type: 'hit', id: t.id, tick: this.tick, x: t.x + 14 + (t.progress - 0.5) * FIELD.charW, y: laneY(t.lane), streak: this.streak });
+    this.events.push({ type: 'hit', id: t.id, tick: this.tick, ch: t.text[t.progress - 1], x: t.x + 14 + (t.progress - 0.5) * FIELD.charW, y: enemyY(t), streak: this.streak });
     if (t.progress >= t.text.length) this._complete(t);
   }
 
-  _miss() {
+  // expected: o caractere que o alvo pedia; null quando a tecla não mirou em nada.
+  _miss(t, got) {
     this.streak = 0;
     this.mult = 1;
     this.stats.errors++;
-    this.events.push({ type: 'miss' });
+    this.events.push({ type: 'miss', expected: t ? t.text[t.progress] : null, got });
+  }
+
+  // Caracteres e ticks desde a mira, para medir o ritmo em cada linguagem.
+  _pace(t) {
+    return { chars: t.text.length - t.lockProgress, ticks: this.tick - t.lockTick };
   }
 
   _complete(t) {
+    if (t.kind === 'boss') return this._bossLine(t);
     this.targetId = 0;
     t.alive = false;
+    if (t.kind === 'boon') return this._boon(t);
     if (t.kind === 'trap') {
       this.stats.trapsTyped++;
       this.streak = 0;
@@ -175,7 +212,7 @@ export class Sim {
     const gain = t.text.length * KILL_K[t.kind] * this.mult;
     this.score += gain;
     this.stats.kills++;
-    this.events.push({ type: 'kill', text: t.text, kind: t.kind, lang: t.lang, x: t.x, y: laneY(t.lane), gain });
+    this.events.push({ type: 'kill', text: t.text, kind: t.kind, lang: t.lang, x: t.x, y: laneY(t.lane), gain, ...this._pace(t) });
     if (t.kind === 'snippet') {
       const g = gradeFor(t.text.length - t.lockProgress, this.tick - t.lockTick);
       this.stats.grades[g.grade]++;
@@ -185,9 +222,43 @@ export class Sim {
     }
   }
 
+  _boon(t) {
+    this.stats.boons++;
+    this.score += t.text.length * KILL_K.word * this.mult;
+    if (t.effect === 'heal') this.integrity = Math.min(100, this.integrity + BOON.heal);
+    else this.frozen = BOON.freezeTicks;
+    this.events.push({ type: 'boon', effect: t.effect, text: t.text, x: t.x, y: laneY(t.lane), heal: BOON.heal, seconds: BOON.freezeTicks / TICK_RATE });
+  }
+
+  // Uma linha do chefe terminada: vem a próxima, ou ele cai e leva junto
+  // todos os bugs que soltou.
+  _bossLine(t) {
+    const gain = t.text.length * KILL_K.snippet * this.mult;
+    this.score += gain;
+    this.events.push({ type: 'bossLine', text: t.text, lang: t.lang, x: t.x, y: enemyY(t), gain, line: t.line, ...this._pace(t) });
+    if (t.line + 1 < t.lines.length) {
+      t.line++;
+      t.text = t.lines[t.line];
+      t.progress = 0;
+      t.floor = 0;
+      t.lockTick = this.tick;
+      t.lockProgress = 0;
+      return;
+    }
+    t.alive = false;
+    this.targetId = 0;
+    this.bossState = 'done';
+    const bonus = 300 * (this.stageIndex + 1);
+    this.score += bonus;
+    this.stats.kills++;
+    this.stats.bosses++;
+    this.events.push({ type: 'bossKill', name: t.name, x: t.x + t.width / 2, y: laneY(t.lane), bonus });
+    this._blast(999);
+  }
+
   _blast(strip) {
     for (const e of this.enemies) {
-      if (!e.alive || e.kind === 'trap' || e.lockableTick < 0) continue;
+      if (!e.alive || e.kind === 'trap' || e.kind === 'boon' || e.kind === 'boss' || e.lockableTick < 0) continue;
       e.progress = Math.min(e.text.length, e.progress + strip);
       e.floor = e.progress;
       if (e.progress >= e.text.length) {
@@ -222,20 +293,30 @@ export class Sim {
       return;
     }
     this.activeTicks++;
-    if (this.phase === 'wave') this._spawnTick();
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      e.x -= e.speed * DT;
-      if (e.lockableTick < 0 && e.x < FIELD.w - 36) e.lockableTick = this.tick;
-      if (e.x <= FIELD.baseX) this._breach(e);
-      if (this.done) break;
+    // Congelado, nada anda e nada novo entra; o jogador segue digitando.
+    if (this.frozen > 0) {
+      if (--this.frozen === 0) this.events.push({ type: 'thaw' });
+    } else {
+      if (this.phase === 'wave' || this.phase === 'boss') this._spawnTick();
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        e.x -= e.speed * DT;
+        if (e.lockableTick < 0 && e.x < FIELD.w - 36) e.lockableTick = this.tick;
+        if (e.x <= FIELD.baseX) this._breach(e);
+        if (this.done) break;
+      }
     }
     this._sweep();
     if (this.done) return;
     if (this.mode === 'campaign') {
+      // onda -> limpar a tela -> chefe -> limpar a tela -> próxima fase
       if (this.phase === 'wave' && this.spawnedChars >= this.quota) this.phase = 'clearing';
-      if (this.phase === 'clearing' && !this.enemies.some((e) => e.kind !== 'trap')) this._stageClear();
-    } else {
+      if (this.phase === 'boss' && this.bossState === 'done') this.phase = 'clearing';
+      if (this.phase === 'clearing' && !this.enemies.some(blocking)) {
+        if (this.bossState === 'none') this._spawnBoss();
+        else this._stageClear();
+      }
+    } else if (this.mode === 'endless') {
       const want = Math.min(STAGES.length, 3 + Math.floor(this.activeTicks / (TICK_RATE * 22)));
       if (want > this.unlocked) {
         this.unlocked = want;
@@ -253,9 +334,18 @@ export class Sim {
       this.events.push({ type: 'trapPassed', y: laneY(e.lane) });
       return;
     }
-    this.stats.breaches++;
+    // Comando do bem que ninguém digitou só vai embora.
+    if (e.kind === 'boon') return;
     this.streak = 0;
     this.mult = 1;
+    if (e.kind === 'boss') {
+      this.bossState = 'done';
+      this.stats.bossesLost++;
+      this.events.push({ type: 'bossBreach', name: e.name, y: laneY(e.lane) });
+      this._hurt(BOSS.damage);
+      return;
+    }
+    this.stats.breaches++;
     this.events.push({ type: 'breach', kind: e.kind, y: laneY(e.lane) });
     this._hurt(DAMAGE[e.kind]);
   }
@@ -268,10 +358,15 @@ export class Sim {
     this.snippetIdx = 0;
     this.pending = null;
     this.budget = 0;
+    this.bossState = 'none'; // none | alive | done
     if (this.mode === 'campaign') {
       const s = STAGES[index];
+      const k = level(index);
       this.quota = Math.round(s.cps * s.seconds);
-      this.snippetMarks = index < 2 ? [0.45] : index < 6 ? [0.35, 0.75] : [0.25, 0.55, 0.85];
+      this.snippetMarks = k < 2 ? [0.45] : k < 6 ? [0.35, 0.75] : [0.25, 0.55, 0.85];
+      this.trapTimer = this._cfg().trapEvery * 0.6;
+    } else if (this.mode === 'practice') {
+      this.quota = Infinity;
       this.trapTimer = this._cfg().trapEvery * 0.6;
     } else {
       this.quota = Infinity;
@@ -283,7 +378,7 @@ export class Sim {
   _stageClear() {
     for (const e of this.enemies) {
       e.alive = false;
-      this.stats.trapsDodged++;
+      if (e.kind === 'trap') this.stats.trapsDodged++;
     }
     this.enemies = [];
     this.targetId = 0;
@@ -302,18 +397,27 @@ export class Sim {
   // ---------- geração de inimigos ----------
 
   _cfg() {
-    if (this.mode === 'campaign') {
-      const i = this.stageIndex;
-      return { cps: STAGES[i].cps, speed: 60 + 7 * i, expr: 0.2 + 0.04 * i, trapEvery: i === 0 ? 0 : Math.max(8, 19 - 1.2 * i) };
-    }
     const t = this.activeTicks / TICK_RATE;
+    if (this.mode !== 'endless') {
+      const i = this.stageIndex;
+      const k = level(i);
+      const cfg = { cps: STAGES[i].cps, speed: 60 + 7 * k, expr: 0.2 + 0.04 * k, trapEvery: i === 0 ? 0 : Math.max(8, 19 - 1.2 * k) };
+      // O treino aperta devagar, para ter fim sem assustar no começo.
+      if (this.mode === 'practice') {
+        cfg.cps *= 1 + t / 300;
+        cfg.speed *= Math.min(1.5, 1 + t / 600);
+      }
+      return cfg;
+    }
     return { cps: 2.8 + 0.02 * t, speed: Math.min(230, 68 + 0.38 * t), expr: Math.min(0.6, 0.25 + 0.002 * t), trapEvery: Math.max(5, 15 - 0.04 * t) };
   }
 
   _spawnTick() {
     const cfg = this._cfg();
-    this.budget += cfg.cps * DT;
-    if (!this.pending) this.pending = this._pickNext(cfg);
+    // Durante o chefe só entram palavras soltas, em ritmo reduzido.
+    const boss = this.phase === 'boss';
+    this.budget += cfg.cps * (boss ? BOSS.minionCps : 1) * DT;
+    if (!this.pending) this.pending = this._pickNext(cfg, boss ? 'word' : null);
     if (this.budget >= this.pending.cost && this._spawn(this.pending, cfg)) {
       this.budget -= this.pending.cost;
       this.spawnedChars += this.pending.text.length;
@@ -334,14 +438,61 @@ export class Sim {
         }
       }
     }
+
+    this.boonTimer -= DT;
+    if (this.boonTimer <= 0) {
+      const boon = this.rng.pick(BOONS);
+      if (!this.enemies.some((e) => e.kind === 'boon') && this._spawn({ kind: 'boon', text: boon.text, lang: 'boon', effect: boon.effect }, cfg)) {
+        this.boonTimer = BOON.every * this.rng.range(0.8, 1.3);
+        if (!this.boonSeen) {
+          this.boonSeen = true;
+          this.events.push({ type: 'boonIntro' });
+        }
+      }
+    }
   }
 
-  _pickNext(cfg) {
+  _spawnBoss() {
+    const s = this.stage;
+    const lines = s.boss.lines;
+    const chars = lines.reduce((n, l) => n + l.length, 0);
+    // Anda devagar o bastante para dar tempo de digitar tudo com folga.
+    const seconds = chars / (this._cfg().cps * BOSS.pace) + BOSS.grace;
+    this.enemies.push({
+      id: this.nextId++,
+      kind: 'boss',
+      name: s.boss.name,
+      lines,
+      line: 0,
+      text: lines[0],
+      lang: s.id,
+      lane: BOSS.lane,
+      x: FIELD.w + 10,
+      width: Math.max(...lines.map((l) => l.length)) * FIELD.charW + 72,
+      speed: (FIELD.w + 10 - FIELD.baseX) / seconds,
+      progress: 0,
+      floor: 0,
+      alive: true,
+      seen: false,
+      lockableTick: -1,
+      lockTick: 0,
+      lockProgress: 0,
+    });
+    this.phase = 'boss';
+    this.bossState = 'alive';
+    this.pending = null;
+    this.budget = 0;
+    this.events.push({ type: 'boss', name: s.boss.name, index: this.stageIndex });
+  }
+
+  _pickNext(cfg, forced = null) {
     let kind;
-    if (this.mode === 'campaign' && this.snippetIdx < this.snippetMarks.length && this.spawnedChars >= this.quota * this.snippetMarks[this.snippetIdx]) {
+    if (forced) {
+      kind = forced;
+    } else if (this.mode === 'campaign' && this.snippetIdx < this.snippetMarks.length && this.spawnedChars >= this.quota * this.snippetMarks[this.snippetIdx]) {
       kind = 'snippet';
       this.snippetIdx++;
-    } else if (this.mode === 'endless' && this.spawnedChars >= this.nextSnippetAt) {
+    } else if (this.mode !== 'campaign' && this.spawnedChars >= this.nextSnippetAt) {
       kind = 'snippet';
       this.nextSnippetAt = this.spawnedChars + 95;
     } else {
@@ -366,7 +517,7 @@ export class Sim {
   }
 
   _pickStage() {
-    if (this.mode === 'campaign') return this.stage;
+    if (this.mode !== 'endless') return this.stage;
     const n = this.unlocked;
     const idx = this.rng.next() < 0.5 ? n - 1 - Math.floor(this.rng.next() * Math.min(2, n)) : Math.floor(this.rng.next() * n);
     return STAGES[idx];
@@ -383,6 +534,7 @@ export class Sim {
       kind: item.kind,
       text: item.text,
       lang: item.lang,
+      effect: item.effect,
       lane,
       x: FIELD.w + 10,
       width: item.text.length * FIELD.charW + 72,
@@ -401,7 +553,10 @@ export class Sim {
   // Pista livre: o último inimigo já entrou inteiro e o novo não o alcança.
   _laneFree(lane, speed) {
     for (const e of this.enemies) {
-      if (!e.alive || e.lane !== lane) continue;
+      if (!e.alive) continue;
+      // O chefe ocupa a pista dele e as duas vizinhas.
+      if (e.kind === 'boss' && Math.abs(lane - e.lane) <= 1) return false;
+      if (e.lane !== lane) continue;
       const right = e.x + e.width;
       const gap = FIELD.w + 10 - right;
       if (gap < 40) return false;
@@ -413,8 +568,8 @@ export class Sim {
 
 // Refaz uma partida a partir do log. Mesmo código no cliente e no servidor.
 // `consumed` diz se o log inteiro coube na partida: um log honesto sempre cabe.
-export function runLog({ mode, seed, log, ticks }, onEvent) {
-  const sim = new Sim({ mode, seed });
+export function runLog({ mode, seed, stage, log, ticks }, onEvent) {
+  const sim = new Sim({ mode, seed, stage });
   let i = 0;
   const drain = () => {
     if (onEvent) for (const ev of sim.events) onEvent(ev);

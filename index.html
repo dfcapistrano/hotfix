@@ -33,7 +33,7 @@
           <div class="actions">
             <button id="btn-campaign" class="primary" autofocus>
               Jogar campanha
-              <small>10 fases, de HTML até Rust</small>
+              <small id="campaign-note">de HTML até Rust</small>
             </button>
             <button id="btn-daily">
               Jogar desafio do dia
@@ -43,7 +43,11 @@
               Jogar modo infinito
               <small>todas as linguagens, até a prod cair</small>
             </button>
-            <button id="btn-rank">Ver ranking</button>
+            <div class="trio">
+              <button id="btn-practice">Treinar</button>
+              <button id="btn-rank">Ranking</button>
+              <button id="btn-badges">Conquistas <small id="badges-count"></small></button>
+            </div>
           </div>
 
           <div class="account">
@@ -76,7 +80,29 @@
         </div>
       </section>
 
-      <section id="rank" class="overlay" hidden>
+      <section id="practice" class="overlay full" hidden>
+        <div class="panel wide">
+          <h2>Treino</h2>
+          <p class="lede">Escolha uma linguagem. O treino não vale ranking nem conquistas.</p>
+          <div id="practice-list" class="langs"></div>
+          <div class="actions row">
+            <button id="btn-practice-back">Voltar ao menu <small>esc</small></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="badges" class="overlay full" hidden>
+        <div class="panel wide">
+          <h2>Conquistas</h2>
+          <p class="lede" id="badges-lede"></p>
+          <ul id="badges-list" class="badges"></ul>
+          <div class="actions row">
+            <button id="btn-badges-back">Voltar ao menu <small>esc</small></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="rank" class="overlay full" hidden>
         <div class="panel wide">
           <h2>Ranking</h2>
           <p class="lede" id="rank-lede">Partidas salvas neste navegador.</p>
@@ -111,8 +137,9 @@
         </div>
       </section>
 
-      <section id="result" class="overlay" hidden>
-        <div class="panel">
+      <section id="result" class="overlay full" hidden>
+        <div class="panel wide split">
+          <div>
           <h2 id="result-title">A prod caiu</h2>
           <p class="lede" id="result-lede"></p>
           <p class="score" id="result-score">0</p>
@@ -131,6 +158,24 @@
             <a id="btn-share" class="button" target="_blank" rel="noopener">Compartilhar no X</a>
             <button id="btn-menu">Voltar ao menu <small>esc</small></button>
           </div>
+          </div>
+          <aside>
+            <canvas id="card" width="1200" height="675" role="img" aria-label="Cartão com o resultado da partida"></canvas>
+            <div class="actions row">
+              <button id="btn-card-copy">Copiar imagem</button>
+              <button id="btn-card-save">Baixar imagem</button>
+            </div>
+            <p class="note" id="card-note" role="status">Cole a imagem no post para mostrar o resultado.</p>
+            <div id="xray" hidden>
+              <h3>Raio-x da partida</h3>
+              <p class="note" id="xray-weak"></p>
+              <ul id="xray-langs" class="bars"></ul>
+            </div>
+            <div id="unlocked" hidden>
+              <h3>Conquistas desbloqueadas</h3>
+              <ul id="unlocked-list" class="badges compact"></ul>
+            </div>
+          </aside>
         </div>
       </section>
     </div>
