@@ -21,7 +21,7 @@ after(() => {
 });
 
 let n = 0;
-const user = (handle = `jogador${++n}`) => db.upsertUser({ xId: `x:${handle}`, handle, name: handle });
+const user = (handle = `jogador${++n}`) => db.upsertUser({ externalId: `github:${handle}`, handle, name: handle });
 function issue(u, { mode = 'endless', day = null, at = Date.now() } = {}) {
   const run = { id: randomUUID(), userId: u.id, mode, seed: 1, issuedAt: at, day };
   db.issueRun(run);
@@ -39,11 +39,11 @@ const row = (id) => raw.prepare('SELECT * FROM runs WHERE id = ?').get(id);
 const cpCount = (id) => raw.prepare('SELECT COUNT(*) AS n FROM checkpoints WHERE run_id = ?').get(id).n;
 const checkpoint = (id, seq = 1) => db.addCheckpoint(id, { seq, tick: seq * 600, count: 0, hash: 'h', at: Date.now() });
 
-test('usuário: o mesmo id do X atualiza @ e nome', () => {
-  const a = db.upsertUser({ xId: 'x:1', handle: 'ana', name: 'Ana' });
-  const b = db.upsertUser({ xId: 'x:1', handle: 'ana_dev', name: 'Ana Dev' });
+test('usuário: o mesmo id externo atualiza @ e nome', () => {
+  const a = db.upsertUser({ externalId: 'github:1', handle: 'ana', name: 'Ana' });
+  const b = db.upsertUser({ externalId: 'github:1', handle: 'ana-dev', name: 'Ana Dev' });
   assert.equal(b.id, a.id);
-  assert.deepEqual({ ...db.userById(a.id) }, { id: a.id, handle: 'ana_dev', name: 'Ana Dev' });
+  assert.deepEqual({ ...db.userById(a.id) }, { id: a.id, handle: 'ana-dev', name: 'Ana Dev' });
   assert.equal(db.userById(999999), null);
 });
 

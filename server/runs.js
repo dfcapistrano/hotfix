@@ -63,7 +63,7 @@ function cached(key, load) {
 
 function requireUser(req) {
   const user = currentUser(req);
-  if (!user) throw new HttpError(401, 'entre com o X para disputar o ranking global');
+  if (!user) throw new HttpError(401, 'entre com o GitHub para disputar o ranking global');
   return user;
 }
 

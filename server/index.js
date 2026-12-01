@@ -69,8 +69,8 @@ async function route(req, res) {
     const user = currentUser(req);
     return json(res, 200, { user: user && { handle: user.handle, name: user.name }, login: loginMode });
   }
-  if (is('GET', '/api/auth/x/login')) return startLogin(req, res);
-  if (is('GET', '/api/auth/x/callback')) return finishLogin(req, res, url.searchParams);
+  if (is('GET', '/api/auth/github/login')) return startLogin(req, res);
+  if (is('GET', '/api/auth/github/callback')) return finishLogin(req, res, url.searchParams);
   if (is('POST', '/api/auth/dev')) return devLogin(req, res);
   if (is('POST', '/api/auth/logout')) return logout(req, res);
   if (is('GET', '/api/leaderboard')) return leaderboard(req, res, url.searchParams);

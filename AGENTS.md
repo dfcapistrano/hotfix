@@ -16,7 +16,7 @@ Não há build, lint nem formatador. Node 22.13 ou mais novo, **sem dependência
 ## Mapa
 
 - `src/`: tudo o que roda no navegador. `sim.js`, `content.js`, `rng.js` e `daily.js` também são importados pelo servidor.
-- `server/`: HTTP (`index.js`), login pelo X (`auth.js`), partidas e ranking (`runs.js`), juiz (`judge.js`), calibração (`calibrate.js`), revisão manual (`review.js`), banco (`db.js`).
+- `server/`: HTTP (`index.js`), login pelo GitHub (`auth.js`), partidas e ranking (`runs.js`), juiz (`judge.js`), calibração (`calibrate.js`), revisão manual (`review.js`), banco (`db.js`).
 - `test/`: um arquivo por área e os jogadores de teste em `helpers.js`. A tabela do README diz o que cada um cobre.
 - `deploy/`: script de publicação e cópia da configuração do Caddy.
 - `SECURITY.md`: como se relata falha. Não descreva falha de segurança nem bypass do anti-trapaça em issue, PR ou commit públicos antes da correção.
@@ -48,8 +48,8 @@ Partida jogada por automação (teclas sintéticas, script, agente de navegador)
 
 - `npm test` antes e depois. Mudança de comportamento vem com teste: regra do jogo em `test/sim.test.js`, julgamento em `test/judge.test.js`, rota em `test/api.test.js`.
 - Se `partidas de referência` em `test/sim.test.js` falhar, um mesmo log passou a dar outro placar. Sendo de propósito, suba `SIM_VERSION` e atualize a tabela `GOLDEN`; nunca atualize a tabela sem subir a versão.
-- Os testes não cobrem o que depende de navegador (`render.js`, `input.js`, `anticheat.js`, `main.js`) nem o login pelo X: isso se confere à mão, como abaixo.
-- Servidor local com login de teste: `HOTFIX_DEV_LOGIN=1 DB_PATH=/caminho/temporario.db npm start`. O login de teste é ignorado em produção e quando as chaves do X estão definidas.
+- Os testes não cobrem o que depende de navegador (`render.js`, `input.js`, `anticheat.js`, `main.js`) nem o login contra o GitHub de verdade (`test/auth.test.js` simula a API deles): isso se confere à mão, como abaixo.
+- Servidor local com login de teste: `HOTFIX_DEV_LOGIN=1 DB_PATH=/caminho/temporario.db npm start`. O login de teste é ignorado em produção e quando as chaves do app do GitHub estão definidas.
 - `http://localhost:5173/?debug=1` mostra na tela de resultado o relatório do navegador e expõe a partida em `globalThis.__hotfix.sim`.
 - Para conferir a simulação sem navegador, importe `Sim`, `runLog` ou `replay` de `src/sim.js` num script Node.
 - Mudança em rota: teste também corpo malformado (`null`, lista, campo faltando) e pedido sem login.
@@ -69,4 +69,4 @@ Partida jogada por automação (teclas sintéticas, script, agente de navegador)
 - Rodar `./deploy/deploy.sh`. Ele publica na VPS a pasta de trabalho como está, não um commit.
 - Mexer em `DEFAULTS` de `server/judge.js`: os números mudam quem é aceito no ranking. A via normal é `npm run review calibrar` e `JUDGE_TUNING` no servidor.
 - Aceitar ou recusar partidas (`npm run review aceitar|recusar`), ou apagar dados do banco.
-- Criar ou editar `.env`, ou imprimir segredos (`SESSION_SECRET`, `X_CLIENT_SECRET`).
+- Criar ou editar `.env`, ou imprimir segredos (`SESSION_SECRET`, `GITHUB_CLIENT_SECRET`).

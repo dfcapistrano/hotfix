@@ -163,9 +163,11 @@ test('login de teste, sessão e saída', async () => {
   assert.equal((await get('/api/me', { cookie: 'hotfix_session=inventado.assinatura' })).json.user, null);
   const out = await post('/api/auth/logout', {}, session);
   assert.match(out.headers['set-cookie'][0], /^hotfix_session=; .*Max-Age=0/);
-  // nome fora do formato do X vira "teste"
+  // nome fora do formato vira "teste"
   assert.equal((await post('/api/auth/dev', { handle: '<script>' })).json.user.handle, 'teste');
-  // o login pelo X não está configurado
+  // o login pelo GitHub não está configurado, e a rota antiga do X não existe mais
+  assert.equal((await get('/api/auth/github/login')).status, 404);
+  assert.equal((await get('/api/auth/github/callback?code=a&state=b')).status, 404);
   assert.equal((await get('/api/auth/x/login')).status, 404);
 });
 
