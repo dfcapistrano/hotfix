@@ -43,11 +43,16 @@ export function startLogin(req, res) {
 export async function finishLogin(req, res, query) {
   if (loginMode !== 'github') throw new HttpError(404, 'login pelo GitHub não configurado');
   const saved = unsign('oauth', cookies(req).hotfix_oauth);
+  // Sem o state deste navegador o pedido não é a volta do GitHub: o fluxo em
+  // andamento fica intacto, cookie incluído. Senão um link de terceiro para
+  // esta rota (com ?error=access_denied, por exemplo) cancelaria o login de
+  // quem está no meio dele, e a volta verdadeira do GitHub daria erro.
+  if (!saved || query.get('state') !== saved.state) return redirect(res, '/?login=erro');
   setCookie(res, 'hotfix_oauth', '', 0);
   // Quem clicou em "Cancel" na tela do GitHub volta ao menu sem aviso de erro.
   if (query.get('error') === 'access_denied') return redirect(res, '/');
   const code = query.get('code');
-  if (!saved || !code || query.get('state') !== saved.state) return redirect(res, '/?login=erro');
+  if (!code) return redirect(res, '/?login=erro');
   try {
     const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',

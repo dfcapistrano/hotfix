@@ -162,8 +162,25 @@ test('quem cancela no GitHub volta ao menu sem aviso de erro', async () => {
   const { state, cookie } = begin();
   const res = await callback({ error: 'access_denied', state }, { hotfix_oauth: cookie });
   assert.equal(res.location, '/');
+  assert.match(res.cookies.hotfix_oauth.raw, /Max-Age=0/);
   assert.equal(res.cookies.hotfix_session, undefined);
   assert.equal(calls.length, 0);
+});
+
+test('pedido de terceiro ao callback não cancela o login em andamento', async () => {
+  const { state, cookie } = begin();
+  // Um link para o callback sem o state certo, aberto no meio do fluxo.
+  for (const query of [{ error: 'access_denied' }, { error: 'access_denied', state: 'outro' }, { code: 'roubado', state: 'outro' }, {}]) {
+    const res = await callback(query, { hotfix_oauth: cookie });
+    assert.equal(res.location, '/?login=erro', JSON.stringify(query));
+    assert.equal(res.cookies.hotfix_oauth, undefined, `apagou o cookie do fluxo: ${JSON.stringify(query)}`);
+    assert.equal(res.cookies.hotfix_session, undefined);
+  }
+  assert.equal(calls.length, 0);
+  // A volta verdadeira do GitHub, depois, ainda entra.
+  const res = await callback({ code: 'codigo', state }, { hotfix_oauth: cookie });
+  assert.equal(res.location, '/');
+  assert.ok(currentUser(request({ hotfix_session: res.cookies.hotfix_session.value })));
 });
 
 test('falha do lado do GitHub não abre sessão', async () => {
