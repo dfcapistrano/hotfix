@@ -2,7 +2,7 @@
 
 ## Não versionado, 30/11/2026
 
-- Combo mais satisfatório (simulação versão 3): erro derruba o multiplicador um nível em vez de zerar, nota S e A sobem o multiplicador, uma função a cada 60 caracteres fora da campanha, corrente de abates (+10% por elo, até +50%) e palavras curtas um pouco mais lentas. Na tela: medidor do multiplicador, régua de ritmo na função, raios do combo até cada bug, pistas que esquentam com o nível e notas musicais por tecla. Conquista nova "Pipeline verde" e "maior corrente" no resultado
+- [#14](https://github.com/dfcapistrano/hotfix/pull/14) Combo mais satisfatório (simulação versão 3): erro derruba o multiplicador um nível em vez de zerar, nota S e A sobem o multiplicador, uma função a cada 60 caracteres fora da campanha, corrente de abates (+10% por elo, até +50%) e palavras curtas um pouco mais lentas. Na tela: medidor do multiplicador, régua de ritmo na função, raios do combo até cada bug, pistas que esquentam com o nível e notas musicais por tecla. Conquista nova "Pipeline verde" e "maior corrente" no resultado
 - [#13](https://github.com/dfcapistrano/hotfix/pull/13) Logo e favicon: o bug do jogo em âmbar sobre o fundo do menu, em `brand/`
 - [#12](https://github.com/dfcapistrano/hotfix/pull/12) Login pelo GitHub no lugar do X: a API do X cobra cada login, a do GitHub não. Variáveis `GITHUB_CLIENT_ID` e `GITHUB_CLIENT_SECRET`
 - [#11](https://github.com/dfcapistrano/hotfix/pull/11) Botão "Entrar com X" não aparece mais com o login desligado: o atributo `hidden` vale para qualquer elemento
