@@ -265,6 +265,7 @@ function finish() {
   $('result-wpm').textContent = r.wpm;
   $('result-acc').textContent = `${r.accuracy}%`;
   $('result-streak').textContent = r.maxStreak;
+  $('result-chain').textContent = r.maxChain;
   $('result-combos').textContent = r.grades.S + r.grades.A + r.grades.B;
   $('result-rank').textContent = practice ? 'Treino não vale ranking.' : banned ? 'Partida não salva no ranking deste navegador.' : pos ? `Posição ${pos} no ranking deste navegador (${MODE_NAME[mode].toLowerCase()}).` : 'Ficou fora do ranking deste navegador.';
   $('result-check').textContent = VERDICT[check.verdict].text;
@@ -556,16 +557,18 @@ mountDecoys($('lanes'));
 function playSounds(events) {
   for (const ev of events) {
     xray.feed(ev);
-    if (ev.type === 'hit') audio.hit(ev.streak);
+    if (ev.type === 'hit') audio.hit(ev.streak, ev.mult);
     else if (ev.type === 'miss') audio.miss();
-    else if (ev.type === 'kill' && !ev.blasted) audio.kill();
+    else if (ev.type === 'drop' && ev.cause === 'miss' && ev.from > ev.mult) audio.drop();
+    else if (ev.type === 'tier') audio.tier(ev.mult);
+    else if (ev.type === 'kill' && !ev.blasted) audio.kill(ev.chain);
     else if (ev.type === 'breach') audio.breach();
-    else if (ev.type === 'blast' && ev.strip > 0) audio.blast();
+    else if (ev.type === 'blast' && ev.strip > 0) audio.blast(ev.grade);
     else if (ev.type === 'stageClear') audio.clear();
     else if (ev.type === 'boon') audio.boon();
     else if (ev.type === 'boss') audio.boss();
     else if (ev.type === 'bossLine') audio.kill();
-    else if (ev.type === 'bossKill') audio.blast();
+    else if (ev.type === 'bossKill') audio.blast('S');
     else if (ev.type === 'bossBreach') audio.breach();
     else if (ev.type === 'trapTyped') {
       audio.trap();
@@ -620,7 +623,7 @@ function frame(now) {
       acc -= STEP;
     }
     if (demo.sim.done || demo.sim.tick > TICK_RATE * 90) demo = newDemo();
-    view.consume(demo.sim.events.splice(0), now);
+    view.consume(demo.sim.events.splice(0), now, { attract: true });
     view.draw(demo.sim, now, { attract: true });
   }
   requestAnimationFrame(frame);

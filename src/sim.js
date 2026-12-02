@@ -10,7 +10,7 @@ import { STAGES, TRAPS, BOONS } from './content.js';
 
 // Sobe a cada mudança que faz um mesmo log dar outro placar (regras, conteúdo
 // das fases). O servidor só refaz partidas jogadas na versão que ele roda.
-export const SIM_VERSION = 2;
+export const SIM_VERSION = 3;
 
 export const TICK_RATE = 60;
 // De quanto em quanto tempo de jogo o cliente manda ao servidor o trecho do
@@ -23,9 +23,21 @@ export const laneY = (lane) => FIELD.laneTop + lane * FIELD.laneGap;
 export const RELEASE = '\u001b';
 
 const DAMAGE = { word: 8, expr: 12, snippet: 22 };
-const SPEED_K = { word: 1, expr: 0.84, snippet: 0.5, trap: 1.12, boon: 0.95 };
+// Palavra curta anda só um pouco mais rápido que expressão (7%); com 19% de
+// diferença ela disparava na frente do resto da tela.
+const SPEED_K = { word: 0.9, expr: 0.84, snippet: 0.5, trap: 1.12, boon: 0.95 };
 const KILL_K = { word: 5, expr: 8, snippet: 14 };
 const TRAP_DAMAGE = 15;
+// Multiplicador: sobe um nível a cada `tier` acertos, até ×`max`. Um erro
+// derruba um nível só; bug na prod e armadilha derrubam até ×1.
+export const HEAT = { tier: 25, max: 8 };
+// Corrente: abater um bug e mirar o próximo em até `gap` ticks mantém a
+// corrente. Cada elo depois do primeiro vale +10% nos pontos do abate, até
+// `cap` elos (+50%). A janela conta até a mira, não até o abate: senão
+// expressão longa, que leva mais de 2 s para digitar, quebraria sempre.
+export const CHAIN = { gap: 2 * TICK_RATE, cap: 5 };
+// Fora da campanha, uma função a cada tantos caracteres sorteados (contando ela).
+const SNIPPET_EVERY = 60;
 // Comandos do bem: quanto curam, quanto tempo congelam e de quanto em quanto aparecem.
 const BOON = { heal: 14, freezeTicks: 4 * TICK_RATE, first: 18, every: 26 };
 // Chefe: dano se chegar à prod, ritmo de bugs menores (fração do cps da fase),
@@ -40,11 +52,12 @@ const level = (index) => (index * 9) / (STAGES.length - 1);
 export const enemyY = (e) => laneY(e.lane) + (e.kind === 'boss' ? (e.line - (e.lines.length - 1) / 2) * BOSS.lineH : 0);
 // Bugs que precisam sair da tela para a fase acabar.
 const blocking = (e) => e.alive && e.kind !== 'trap' && e.kind !== 'boon';
-const GRADES = [
-  { grade: 'S', cps: 7.5, strip: 999, bonus: 1000 },
-  { grade: 'A', cps: 5.5, strip: 8, bonus: 500 },
-  { grade: 'B', cps: 3.8, strip: 4, bonus: 200 },
-  { grade: 'C', cps: 0, strip: 0, bonus: 0 },
+// heat: quanto a nota sobe o multiplicador. S sobe um nível; duas notas A, também.
+export const GRADES = [
+  { grade: 'S', cps: 7.5, strip: 999, bonus: 1000, heat: HEAT.tier },
+  { grade: 'A', cps: 5.5, strip: 8, bonus: 500, heat: 13 },
+  { grade: 'B', cps: 3.8, strip: 4, bonus: 200, heat: 0 },
+  { grade: 'C', cps: 0, strip: 0, bonus: 0, heat: 0 },
 ];
 
 // Nota do combo de uma função: caracteres digitados desde a mira e ticks gastos.
@@ -63,9 +76,14 @@ export class Sim {
     this.tick = 0;
     this.activeTicks = 0;
     this.score = 0;
-    this.streak = 0;
+    this.streak = 0; // acertos seguidos, sem erro no meio
     this.maxStreak = 0;
+    this.heat = 0; // o que define o multiplicador; um erro tira um nível dele
     this.mult = 1;
+    this.maxMult = 1;
+    this.chain = 0; // abates em corrente
+    this.maxChain = 0;
+    this.chainUntil = 0; // último tick em que mirar um bug ainda mantém a corrente
     this.integrity = 100;
     this.enemies = [];
     this.targetId = 0;
@@ -80,7 +98,7 @@ export class Sim {
     this.boonTimer = BOON.first;
     this.stats = { correct: 0, errors: 0, kills: 0, trapsTyped: 0, trapsDodged: 0, breaches: 0, boons: 0, bosses: 0, bossesLost: 0, grades: { S: 0, A: 0, B: 0, C: 0 } };
     this.unlocked = mode === 'endless' ? 3 : 0;
-    this.nextSnippetAt = 70;
+    this.nextSnippetAt = SNIPPET_EVERY;
     this._beginStage(mode === 'practice' ? Math.min(STAGES.length - 1, Math.max(0, stage | 0)) : 0);
   }
 
@@ -118,6 +136,8 @@ export class Sim {
       wpm: Math.round(this.wpm),
       accuracy: Math.round(this.accuracy * 100),
       maxStreak: this.maxStreak,
+      maxMult: this.maxMult,
+      maxChain: this.maxChain,
       kills: this.stats.kills,
       trapsTyped: this.stats.trapsTyped,
       boons: this.stats.boons,
@@ -179,19 +199,52 @@ export class Sim {
     t.progress++;
     this.streak++;
     if (this.streak > this.maxStreak) this.maxStreak = this.streak;
-    this.mult = Math.min(8, 1 + Math.floor(this.streak / 25));
+    this._heat(this.heat + 1);
     this.score += 10 * this.mult;
     this.stats.correct++;
-    this.events.push({ type: 'hit', id: t.id, tick: this.tick, ch: t.text[t.progress - 1], x: t.x + 14 + (t.progress - 0.5) * FIELD.charW, y: enemyY(t), streak: this.streak });
+    this.events.push({ type: 'hit', id: t.id, tick: this.tick, ch: t.text[t.progress - 1], x: t.x + 14 + (t.progress - 0.5) * FIELD.charW, y: enemyY(t), streak: this.streak, mult: this.mult });
     if (t.progress >= t.text.length) this._complete(t);
   }
 
   // expected: o caractere que o alvo pedia; null quando a tecla não mirou em nada.
   _miss(t, got) {
-    this.streak = 0;
-    this.mult = 1;
     this.stats.errors++;
     this.events.push({ type: 'miss', expected: t ? t.text[t.progress] : null, got });
+    this._drop((this.mult - 2) * HEAT.tier, 'miss');
+  }
+
+  // Muda o calor e, com ele, o multiplicador. No ×8 o calor para de subir:
+  // assim um erro lá em cima também tira só um nível.
+  _heat(value) {
+    const from = this.mult;
+    this.heat = Math.max(0, Math.min((HEAT.max - 1) * HEAT.tier, value));
+    this.mult = 1 + Math.floor(this.heat / HEAT.tier);
+    if (this.mult > this.maxMult) this.maxMult = this.mult;
+    if (this.mult > from) this.events.push({ type: 'tier', mult: this.mult });
+  }
+
+  // Perde a sequência e a corrente; o calor cai para `heat`.
+  // cause: miss | breach | trap, para o som e o desenho.
+  _drop(heat, cause) {
+    const lost = this.streak;
+    const from = this.mult;
+    this.streak = 0;
+    this._heat(heat);
+    this._chainBreak();
+    if (lost || from > this.mult) this.events.push({ type: 'drop', cause, lost, from, mult: this.mult });
+  }
+
+  // Um abate entra na corrente. Devolve o fator dos pontos, em décimos.
+  _link() {
+    this.chain++;
+    if (this.chain > this.maxChain) this.maxChain = this.chain;
+    this.chainUntil = this.tick + CHAIN.gap;
+    return 10 + Math.min(CHAIN.cap, this.chain - 1);
+  }
+
+  _chainBreak() {
+    if (this.chain >= 2) this.events.push({ type: 'chainEnd', chain: this.chain });
+    this.chain = 0;
   }
 
   // Caracteres e ticks desde a mira, para medir o ritmo em cada linguagem.
@@ -206,22 +259,22 @@ export class Sim {
     if (t.kind === 'boon') return this._boon(t);
     if (t.kind === 'trap') {
       this.stats.trapsTyped++;
-      this.streak = 0;
-      this.mult = 1;
       this.events.push({ type: 'trapTyped', text: t.text, x: t.x, y: laneY(t.lane) });
+      this._drop(0, 'trap');
       this._hurt(TRAP_DAMAGE);
       return;
     }
-    const gain = t.text.length * KILL_K[t.kind] * this.mult;
+    const gain = Math.round((t.text.length * KILL_K[t.kind] * this.mult * this._link()) / 10);
     this.score += gain;
     this.stats.kills++;
-    this.events.push({ type: 'kill', text: t.text, kind: t.kind, lang: t.lang, x: t.x, y: laneY(t.lane), gain, ...this._pace(t) });
+    this.events.push({ type: 'kill', text: t.text, kind: t.kind, lang: t.lang, x: t.x, y: laneY(t.lane), gain, chain: this.chain, ...this._pace(t) });
     if (t.kind === 'snippet') {
       const g = gradeFor(t.text.length - t.lockProgress, this.tick - t.lockTick);
       this.stats.grades[g.grade]++;
       this.score += g.bonus * this.mult;
-      this.events.push({ type: 'blast', grade: g.grade, strip: g.strip, x: t.x + (t.text.length * FIELD.charW) / 2, y: laneY(t.lane) });
-      if (g.strip > 0) this._blast(g.strip);
+      this.events.push({ type: 'blast', grade: g.grade, strip: g.strip, heat: g.heat, bonus: g.bonus * this.mult, x: t.x + (t.text.length * FIELD.charW) / 2, y: laneY(t.lane) });
+      if (g.heat) this._heat(this.heat + g.heat);
+      if (g.strip > 0) this._blast(g.strip, t);
     }
   }
 
@@ -255,21 +308,29 @@ export class Sim {
     this.score += bonus;
     this.stats.kills++;
     this.stats.bosses++;
+    this._link();
     this.events.push({ type: 'bossKill', name: t.name, x: t.x + t.width / 2, y: laneY(t.lane), bonus });
-    this._blast(999);
+    this._blast(999, t);
   }
 
-  _blast(strip) {
+  // O combo arranca `strip` caracteres de cada bug na tela; os que zeram
+  // morrem e entram na corrente. `from` é de onde o combo saiu (para o desenho).
+  _blast(strip, from) {
+    const ox = from.kind === 'boss' ? from.x + from.width / 2 : from.x + (from.text.length * FIELD.charW) / 2;
+    const oy = laneY(from.lane);
     for (const e of this.enemies) {
       if (!e.alive || e.kind === 'trap' || e.kind === 'boon' || e.kind === 'boss' || e.lockableTick < 0) continue;
+      const before = e.progress;
       e.progress = Math.min(e.text.length, e.progress + strip);
       e.floor = e.progress;
       if (e.progress >= e.text.length) {
         e.alive = false;
-        const gain = e.text.length * KILL_K.word * this.mult;
+        const gain = Math.round((e.text.length * KILL_K.word * this.mult * this._link()) / 10);
         this.score += gain;
         this.stats.kills++;
-        this.events.push({ type: 'kill', text: e.text, kind: e.kind, lang: e.lang, x: e.x, y: laneY(e.lane), gain, blasted: true });
+        this.events.push({ type: 'kill', text: e.text, kind: e.kind, lang: e.lang, x: e.x, y: laneY(e.lane), gain, chain: this.chain, blasted: true, ox, oy });
+      } else if (e.progress > before) {
+        this.events.push({ type: 'strip', text: e.text.slice(before, e.progress), at: before, lang: e.lang, x: e.x, y: laneY(e.lane), ox, oy });
       }
     }
   }
@@ -291,6 +352,9 @@ export class Sim {
   step() {
     if (this.done) return;
     this.tick++;
+    // Sem alvo e com a janela vencida, a corrente acaba. Com alvo mirado a
+    // tempo ela espera o abate, por mais longo que seja o bug.
+    if (this.chain && !this.targetId && this.tick > this.chainUntil) this._chainBreak();
     if (this.phase === 'intro') {
       if (--this.phaseTicks <= 0) this.phase = 'wave';
       return;
@@ -339,17 +403,17 @@ export class Sim {
     }
     // Comando do bem que ninguém digitou só vai embora.
     if (e.kind === 'boon') return;
-    this.streak = 0;
-    this.mult = 1;
     if (e.kind === 'boss') {
       this.bossState = 'done';
       this.stats.bossesLost++;
       this.events.push({ type: 'bossBreach', name: e.name, y: laneY(e.lane) });
+      this._drop(0, 'breach');
       this._hurt(BOSS.damage);
       return;
     }
     this.stats.breaches++;
     this.events.push({ type: 'breach', kind: e.kind, y: laneY(e.lane) });
+    this._drop(0, 'breach');
     this._hurt(DAMAGE[e.kind]);
   }
 
@@ -497,7 +561,7 @@ export class Sim {
       this.snippetIdx++;
     } else if (this.mode !== 'campaign' && this.spawnedChars >= this.nextSnippetAt) {
       kind = 'snippet';
-      this.nextSnippetAt = this.spawnedChars + 95;
+      this.nextSnippetAt = this.spawnedChars + SNIPPET_EVERY;
     } else {
       kind = this.rng.next() < cfg.expr ? 'expr' : 'word';
     }
