@@ -6,6 +6,7 @@ ENV NODE_ENV=production \
     DB_PATH=/data/hotfix.db
 COPY package.json index.html styles.css ./
 COPY src ./src
+COPY brand ./brand
 COPY server ./server
 RUN mkdir /data && chown node:node /data
 USER node

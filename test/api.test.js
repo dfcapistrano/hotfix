@@ -138,6 +138,18 @@ test('página e scripts saem com os cabeçalhos de segurança', async () => {
   assert.equal((await get('/index.html')).text, page.text);
 });
 
+test('os ícones que o index.html pede existem e saem com o tipo certo', async () => {
+  const page = await get('/');
+  const icons = [...page.text.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(icons.length, 3);
+  for (const href of icons) {
+    const res = await get(`/${href}`);
+    assert.equal(res.status, 200, href);
+    assert.equal(res.headers['content-type'], href.endsWith('.svg') ? 'image/svg+xml' : 'image/png', href);
+    assert.equal(res.headers['x-content-type-options'], 'nosniff', href);
+  }
+});
+
 test('só o que o navegador precisa é servido', async () => {
   for (const path of ['/server/judge.js', '/server/index.js', '/.env', '/.env.example', '/package.json', '/README.md', '/data/hotfix.db', '/src/', '/src/../server/judge.js', '/src/%2e%2e/server/judge.js', '/test/helpers.js', '/nada']) {
     assert.equal((await get(path)).status, 404, path);

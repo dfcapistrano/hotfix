@@ -101,7 +101,7 @@ Rotas em `server/index.js`:
 | `POST` | `/api/runs/:id` | Envia o log; o servidor refaz e julga |
 | `POST` | `/api/runs/:id/checkpoint` | Ponto de controle a cada **10 s** de jogo |
 
-Arquivos públicos: `/`, `/index.html`, `/styles.css` e `/src/*.js`. `server/`, `.env` e `data/` não são servidos.
+Arquivos públicos: `/`, `/index.html`, `/styles.css`, `/src/*.js` e os ícones da aba em `/brand/` (`favicon.svg`, `favicon.png` e `apple-touch-icon.png`). `server/`, `.env` e `data/` não são servidos.
 
 ## Limites e faxina do banco
 
@@ -140,6 +140,7 @@ Falha de segurança ou forma de burlar o anti-trapaça: relate em privado, como 
 index.html          página
 styles.css
 src/                cliente e simulação
+brand/              logo e ícones
 server/             HTTP, auth, ranking, juiz, revisão
 test/               testes (node:test)
 deploy/             deploy.sh e Caddy

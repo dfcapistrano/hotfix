@@ -17,6 +17,7 @@ Não há build, lint nem formatador. Node 22.13 ou mais novo, **sem dependência
 
 - `src/`: tudo o que roda no navegador. `sim.js`, `content.js`, `rng.js` e `daily.js` também são importados pelo servidor.
 - `server/`: HTTP (`index.js`), login pelo GitHub (`auth.js`), partidas e ranking (`runs.js`), juiz (`judge.js`), calibração (`calibrate.js`), revisão manual (`review.js`), banco (`db.js`).
+- `brand/`: a logo (`hotfix-logo.png`, 512 px, é a do app de login no GitHub) e os ícones da aba. O desenho é o sprite `BUG` de `src/render.js` nas cores do título do menu; o favicon tem grade própria de 32 px para os pixels não borrarem. Ícone novo servido entra no `PUBLIC` de `server/index.js` e no `Dockerfile`.
 - `test/`: um arquivo por área e os jogadores de teste em `helpers.js`. A tabela do README diz o que cada um cobre.
 - `deploy/`: script de publicação e cópia da configuração do Caddy.
 - `SECURITY.md`: como se relata falha. Não descreva falha de segurança nem bypass do anti-trapaça em issue, PR ou commit públicos antes da correção.
