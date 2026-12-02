@@ -78,7 +78,7 @@ function paintAccount(message = '') {
   $('account-guest').hidden = !!user;
   $('btn-login').hidden = !canLogin;
   if (user) $('account-handle').textContent = `@${user.handle}`;
-  $('btn-login').textContent = account?.login === 'dev' ? 'Entrar (teste)' : 'Entrar com X';
+  $('btn-login').textContent = account?.login === 'dev' ? 'Entrar (teste)' : 'Entrar com GitHub';
   $('account-note').textContent =
     message || (user ? 'Suas partidas valem para o ranking global.' : canLogin ? 'Entre para disputar o ranking global. Sem login, a partida fica só neste navegador.' : '');
 }
@@ -87,7 +87,7 @@ async function loadAccount() {
   account = await api.me();
   const failed = new URLSearchParams(location.search).get('login') === 'erro';
   if (failed) history.replaceState(null, '', location.pathname);
-  paintAccount(failed ? 'O login pelo X falhou. Tente de novo.' : '');
+  paintAccount(failed ? 'O login pelo GitHub falhou. Tente de novo.' : '');
   loadDaily();
 }
 
@@ -122,7 +122,7 @@ setInterval(() => {
 }, 30000);
 
 $('btn-login').onclick = async () => {
-  if (account?.login === 'x') return api.loginWithX();
+  if (account?.login === 'github') return api.loginWithGitHub();
   try {
     await api.devLogin($('handle').value.trim().replace(/^@/, ''));
     await loadAccount();
@@ -202,7 +202,7 @@ function toMenu() {
 async function submitGlobal(run, log, ticks, check) {
   const note = $('result-global');
   if (mode === 'practice' || !account || account.login === 'off') return (note.textContent = '');
-  if (!account.user) return (note.textContent = 'Entre com o X no menu para disputar o ranking global.');
+  if (!account.user) return (note.textContent = 'Entre com o GitHub no menu para disputar o ranking global.');
   if (!run) return (note.textContent = 'Sem conexão com o servidor: esta partida não foi para o ranking global.');
   note.textContent = 'Enviando para o ranking global…';
   try {

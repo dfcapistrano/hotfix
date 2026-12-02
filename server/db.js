@@ -9,6 +9,9 @@ const sql = new DatabaseSync(path);
 sql.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  -- x_id: id da conta no serviço de login, com prefixo ('github:123',
+  -- 'dev:ana'). O nome ficou do tempo do login pelo X; o banco só cresce por
+  -- colunas, então ele não é renomeado. Contas do X guardaram só o número.
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
     x_id TEXT UNIQUE NOT NULL,
@@ -129,7 +132,7 @@ const q = {
 
 export const db = {
   userById: (id) => q.userById.get(id) || null,
-  upsertUser: ({ xId, handle, name }) => q.upsertUser.get(xId, handle, name, Date.now()),
+  upsertUser: ({ externalId, handle, name }) => q.upsertUser.get(externalId, handle, name, Date.now()),
   lastIssuedAt: (userId) => q.lastIssued.get(userId).at || 0,
   issueRun(run) {
     q.abandon.run(run.userId);

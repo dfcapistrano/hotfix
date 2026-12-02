@@ -10,9 +10,9 @@ async function call(path, body) {
 const quiet = (promise) => promise.catch(() => null);
 
 export const api = {
-  // { user: {handle, name} | null, login: 'x' | 'dev' | 'off' } ou null sem servidor
+  // { user: {handle, name} | null, login: 'github' | 'dev' | 'off' } ou null sem servidor
   me: () => quiet(call('/api/me')),
-  loginWithX: () => location.assign('/api/auth/x/login'),
+  loginWithGitHub: () => location.assign('/api/auth/github/login'),
   devLogin: (handle) => call('/api/auth/dev', { handle }),
   logout: () => quiet(call('/api/auth/logout', {})),
   // { id, seed, day } da partida que vale para o ranking global

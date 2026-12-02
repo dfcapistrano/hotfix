@@ -76,13 +76,13 @@ Copie `.env.example` para `.env`. As que o código lê:
 | --- | --- |
 | `PUBLIC_URL` | Endereço público, sem barra no fim (callback OAuth) |
 | `PORT` | Porta HTTP (padrão 5173) |
-| `X_CLIENT_ID` / `X_CLIENT_SECRET` | App do X (OAuth 2.0) |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth app do GitHub (login, sem escopo) |
 | `SESSION_SECRET` | Assina cookies. Obrigatório em produção |
 | `DB_PATH` | Arquivo SQLite (padrão `data/hotfix.db`) |
 | `JUDGE_TUNING` | JSON com limiares de `server/judge.js` |
 | `LOG_KEEP` | Quantas partidas, as mais novas, ficam com o log de teclas (padrão **20000**; `0` guarda todos) |
 | `NODE_ENV` | `production` exige `SESSION_SECRET` e desliga o login de teste |
-| `HOTFIX_DEV_LOGIN` | `1` liga login de teste. Ignorado quando `X_CLIENT_ID` e `X_CLIENT_SECRET` estão definidos, ou em produção |
+| `HOTFIX_DEV_LOGIN` | `1` liga login de teste. Ignorado quando `GITHUB_CLIENT_ID` e `GITHUB_CLIENT_SECRET` estão definidos, ou em produção |
 
 ## Resumo da API
 
@@ -90,9 +90,9 @@ Rotas em `server/index.js`:
 
 | Método | Caminho | Função |
 | --- | --- | --- |
-| `GET` | `/api/me` | Usuário da sessão e modo de login (`x`, `dev` ou `off`) |
-| `GET` | `/api/auth/x/login` | Começa o OAuth do X |
-| `GET` | `/api/auth/x/callback` | Termina o OAuth |
+| `GET` | `/api/me` | Usuário da sessão e modo de login (`github`, `dev` ou `off`) |
+| `GET` | `/api/auth/github/login` | Começa o OAuth do GitHub |
+| `GET` | `/api/auth/github/callback` | Termina o OAuth |
 | `POST` | `/api/auth/dev` | Login de teste |
 | `POST` | `/api/auth/logout` | Encerra a sessão |
 | `GET` | `/api/leaderboard` | Ranking (`?mode=campaign\|endless\|daily`) |
@@ -122,8 +122,9 @@ Arquivos públicos: `/`, `/index.html`, `/styles.css` e `/src/*.js`. `server/`, 
 | `test/util.test.js` | Cookies assinados e leitura do corpo dos pedidos |
 | `test/db.test.js` | Ranking, log repetido e faxina, num banco temporário |
 | `test/api.test.js` | A API de ponta a ponta, contra um servidor de verdade com login de teste |
+| `test/auth.test.js` | Login pelo GitHub, com a API deles simulada |
 
-Os jogadores de teste ficam em `test/helpers.js`: um que não digita, um metrônomo, um que cola texto e um digitador com ritmo irregular. Não cobertos: o que depende de navegador (`render.js`, `input.js`, `anticheat.js`, `main.js`) e o login pelo X.
+Os jogadores de teste ficam em `test/helpers.js`: um que não digita, um metrônomo, um que cola texto e um digitador com ritmo irregular. Não cobertos: o que depende de navegador (`render.js`, `input.js`, `anticheat.js`, `main.js`) e o login contra o GitHub de verdade.
 
 ## Modo estático
 

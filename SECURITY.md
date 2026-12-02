@@ -18,7 +18,7 @@ O projeto é mantido por uma pessoa, então a resposta pode levar alguns dias. N
 ## O que interessa
 
 - Falha no servidor: ler ou alterar dados de outra conta, entrar como outra pessoa, executar código, derrubar o serviço ou encher o banco.
-- Falha no login pelo X ou nos cookies de sessão.
+- Falha no login pelo GitHub ou nos cookies de sessão.
 - Arquivo ou dado servido que não deveria ser público.
 - **Placar que o servidor aceita sem a partida ter sido jogada por uma pessoa**: bot que passa pelo juiz, log forjado, partida reaproveitada, relógio enganado. Vale como relato de segurança mesmo sem "invadir" nada.
 - Forma de manipular a calibração dos limiares ou a revisão manual.
