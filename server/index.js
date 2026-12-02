@@ -12,7 +12,7 @@ import { db } from './db.js';
 import { HttpError, LOG_KEEP, PORT, PUBLIC_URL, json } from './util.js';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 // frame-ancestors: o jogo não abre dentro de página de terceiros.
 const CSP = "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -21,6 +21,10 @@ const PUBLIC = new Map([
   ['/', 'index.html'],
   ['/index.html', 'index.html'],
   ['/styles.css', 'styles.css'],
+  // Os ícones ficam no mesmo caminho do arquivo: o index.html aponta para eles com caminho relativo, que também vale no modo estático.
+  ['/brand/favicon.svg', 'brand/favicon.svg'],
+  ['/brand/favicon.png', 'brand/favicon.png'],
+  ['/brand/apple-touch-icon.png', 'brand/apple-touch-icon.png'],
 ]);
 for (const file of await readdir(join(ROOT, 'src'))) if (file.endsWith('.js')) PUBLIC.set(`/src/${file}`, join('src', file));
 

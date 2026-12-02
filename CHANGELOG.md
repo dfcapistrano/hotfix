@@ -2,6 +2,7 @@
 
 ## Não versionado, 30/11/2026
 
+- [#13](https://github.com/dfcapistrano/hotfix/pull/13) Logo e favicon: o bug do jogo em âmbar sobre o fundo do menu, em `brand/`
 - [#12](https://github.com/dfcapistrano/hotfix/pull/12) Login pelo GitHub no lugar do X: a API do X cobra cada login, a do GitHub não. Variáveis `GITHUB_CLIENT_ID` e `GITHUB_CLIENT_SECRET`
 - [#11](https://github.com/dfcapistrano/hotfix/pull/11) Botão "Entrar com X" não aparece mais com o login desligado: o atributo `hidden` vale para qualquer elemento
 - [#10](https://github.com/dfcapistrano/hotfix/pull/10) Limites contra abuso no envio de partidas, faxina do banco (`LOG_KEEP`), entrada validada, cache do ranking, `AGENTS.md`, testes automatizados (`npm test`), CI, licença MIT e `SECURITY.md`
