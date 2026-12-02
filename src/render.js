@@ -34,9 +34,8 @@ const COMBO_TEXT = {
   B: '4 caracteres arrancados de cada bug',
 };
 // Cor de cada nível do multiplicador (o índice é o multiplicador). O ×8 gira
-// pelas cores quentes em tierColor.
+// pelo círculo de cores em tierColor.
 const TIER = [C.dim, C.dim, C.paper, C.mint, '#5cc8ff', C.amber, '#ff8a3d', '#ff5fa2', '#c77dff'];
-const tierColor = (mult, now) => (mult >= HEAT.max ? `hsl(${Math.round(now / 6) % 360}, 95%, 68%)` : TIER[mult]);
 const GRADE_COLOR = { S: C.amber, A: C.mint, B: C.paper, C: C.dim };
 const chainColor = (n) => (n >= 6 ? C.amber : n >= 4 ? '#5cc8ff' : C.mint);
 // A régua de ritmo da função vai até este cps; as marcas são as notas B, A e S.
@@ -47,6 +46,9 @@ const told = { drop: false, chain: false };
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cor que muda a cada quadro também é movimento: com movimento reduzido o ×8
+  // fica na cor fixa da tabela.
+  const tierColor = (mult, now) => (mult >= HEAT.max && !reduceMotion ? `hsl(${Math.round(now / 6) % 360}, 95%, 68%)` : TIER[Math.min(mult, HEAT.max)]);
   let dpr = 1;
   let scale = 1;
   let ox = 0;
