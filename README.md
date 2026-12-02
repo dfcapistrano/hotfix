@@ -50,7 +50,11 @@ Números abaixo saem de `src/sim.js`, `src/content.js` e `src/daily.js`. Integri
 
 **Treino.** Uma fase só, sem chefe, sem ranking e sem conquistas. O servidor nem emite partida.
 
-**Combo.** Só em funções (snippets). O alcance depende do ritmo desde a mira (`gradeFor`): menos de 10 caracteres, ou ritmo abaixo de **3,8 cps**, não arranca nada (nota C). **B** (≥ 3,8 cps) arranca 4 caracteres de cada bug; **A** (≥ 5,5) arranca 8; **S** (≥ 7,5) limpa os bugs da tela. Armadilhas, comandos do bem e o chefe não entram no combo.
+**Combo.** Só em funções (snippets). O alcance depende do ritmo desde a mira (`gradeFor`): menos de 10 caracteres, ou ritmo abaixo de **3,8 cps**, não arranca nada (nota C). **B** (≥ 3,8 cps) arranca 4 caracteres de cada bug; **A** (≥ 5,5) arranca 8 e sobe o multiplicador meio nível; **S** (≥ 7,5) limpa os bugs da tela e sobe o multiplicador um nível. Armadilhas, comandos do bem e o chefe não entram no combo. Fora da campanha entra uma função a cada **60** caracteres sorteados.
+
+**Multiplicador.** Sobe um nível a cada **25** acertos, até **×8**. Um erro de digitação derruba um nível só (e zera a sequência); bug na prod e armadilha digitada voltam a ×1.
+
+**Corrente.** Abater um bug e mirar o próximo em até **2 s** mantém a corrente. Cada elo depois do primeiro vale **+10%** nos pontos do abate, até **+50%**. Bugs que o combo derruba também entram na corrente. Erro, bug na prod ou armadilha digitada quebram a corrente.
 
 **Armadilhas (vermelho, com caveira).** Não digite. Se passarem da base, não causam dano. Se você digitar até o fim, tira **15** da prod.
 

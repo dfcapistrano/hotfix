@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Sim, SIM_VERSION, FIELD, RELEASE, gradeFor, replay, runLog } from '../src/sim.js';
+import { Sim, SIM_VERSION, TICK_RATE, FIELD, RELEASE, HEAT, CHAIN, gradeFor, replay, runLog } from '../src/sim.js';
 import { makeRng } from '../src/rng.js';
 import { idle, metronome, sent, typist } from './helpers.js';
 
@@ -12,13 +12,13 @@ import { idle, metronome, sent, typist } from './helpers.js';
 // dar outro placar: se foi de propósito, suba SIM_VERSION em src/sim.js e
 // atualize a tabela (e a versão aqui); se não foi, a mudança quebrou o ranking.
 const GOLDEN = {
-  version: 2,
+  version: 3,
   runs: [
-    ['ninguém digita, infinito', () => idle({ mode: 'endless', seed: 12345 }), { ticks: 3560, score: 150, kills: 0, stage: 5 }],
-    ['ninguém digita, campanha', () => idle({ mode: 'campaign', seed: 7 }), { ticks: 6194, score: 0, kills: 0, stage: 1 }],
-    ['metrônomo, infinito', () => metronome({ mode: 'endless', seed: 3, every: 8 }), { ticks: 9664, score: 71993, kills: 35, stage: 10 }],
-    ['metrônomo, campanha', () => metronome({ mode: 'campaign', seed: 7, every: 6 }), { ticks: 14015, score: 44853, kills: 19, stage: 2 }],
-    ['digitador, infinito', () => typist({ mode: 'endless', seed: 5 }), { ticks: 8442, score: 10035, kills: 36, stage: 9 }],
+    ['ninguém digita, infinito', () => idle({ mode: 'endless', seed: 12345 }), { ticks: 3390, score: 150, kills: 0, stage: 5 }],
+    ['ninguém digita, campanha', () => idle({ mode: 'campaign', seed: 7 }), { ticks: 6310, score: 0, kills: 0, stage: 1 }],
+    ['metrônomo, infinito', () => metronome({ mode: 'endless', seed: 3, every: 8 }), { ticks: 9229, score: 81993, kills: 30, stage: 9 }],
+    ['metrônomo, campanha', () => metronome({ mode: 'campaign', seed: 7, every: 6 }), { ticks: 14015, score: 46357, kills: 19, stage: 2 }],
+    ['digitador, infinito', () => typist({ mode: 'endless', seed: 5 }), { ticks: 8386, score: 11019, kills: 25, stage: 9 }],
   ],
 };
 
@@ -229,4 +229,142 @@ test('o multiplicador sobe a cada 25 acertos e para em 8', () => {
   assert.equal(sim.mult, 2);
   type(sim, 'a'.repeat(200));
   assert.equal(sim.mult, 8);
+});
+
+// ---------- combo: multiplicador, nota da função e corrente ----------
+
+// Digita `text` uma tecla a cada `every` ticks.
+function typeSlowly(sim, text, every) {
+  for (const ch of text) {
+    sim.input(ch);
+    for (let i = 0; i < every; i++) sim.step();
+  }
+}
+const drops = (sim) => sim.events.filter((e) => e.type === 'drop');
+
+test('um erro derruba o multiplicador um nível só', () => {
+  const sim = arena();
+  foe(sim, { text: 'a'.repeat(300), kind: 'expr' });
+  type(sim, 'a'.repeat(60)); // ×3
+  assert.equal(sim.mult, 3);
+  sim.input('x');
+  assert.equal(sim.mult, 2);
+  assert.equal(sim.streak, 0); // a sequência zera; o multiplicador, não
+  assert.deepEqual(drops(sim).at(-1), { type: 'drop', cause: 'miss', lost: 60, from: 3, mult: 2 });
+  type(sim, 'a'.repeat(200)); // ×8, onde o calor para de subir
+  assert.equal(sim.mult, 8);
+  sim.input('x');
+  assert.equal(sim.mult, 7);
+  sim.input('x');
+  sim.input('x');
+  assert.equal(sim.mult, 5);
+  assert.equal(sim.maxMult, 8);
+});
+
+test('no ×1 o erro só zera a sequência', () => {
+  const sim = arena();
+  foe(sim, { text: 'abc' });
+  sim.input('a');
+  sim.input('x');
+  assert.equal(sim.mult, 1);
+  assert.equal(sim.heat, 0);
+});
+
+test('bug na prod e armadilha digitada derrubam até ×1', () => {
+  const sim = arena();
+  foe(sim, { text: 'a'.repeat(300), kind: 'expr' });
+  type(sim, 'a'.repeat(80));
+  foe(sim, { text: 'zz', x: FIELD.baseX + 0.5, speed: 60, lane: 3 });
+  sim.step();
+  assert.equal(sim.mult, 1);
+  assert.equal(drops(sim).at(-1).from, 4);
+
+  const trap = arena();
+  foe(trap, { text: 'a'.repeat(300), kind: 'expr' });
+  type(trap, 'a'.repeat(80));
+  trap.input(RELEASE);
+  foe(trap, { kind: 'trap', text: 'rm' });
+  type(trap, 'rm');
+  assert.equal(trap.mult, 1);
+});
+
+test('nota S na função sobe o multiplicador um nível; nota A, meio', () => {
+  const s = arena();
+  foe(s, { kind: 'snippet', text: 'a'.repeat(20) });
+  type(s, 'a'.repeat(20)); // tudo no mesmo tick: S
+  assert.equal(s.stats.grades.S, 1);
+  assert.equal(s.heat, 20 + HEAT.tier);
+  assert.equal(s.mult, 2);
+
+  const a = arena();
+  foe(a, { kind: 'snippet', text: 'a'.repeat(20) });
+  typeSlowly(a, 'a'.repeat(20), 9); // 19 teclas em 171 ticks: 6,7 cps
+  assert.equal(a.stats.grades.A, 1);
+  assert.equal(a.heat, 20 + 13);
+  assert.ok(a.events.some((e) => e.type === 'tier' && e.mult === 2));
+});
+
+test('o combo arranca caracteres dos outros bugs e avisa quais', () => {
+  const sim = arena();
+  const other = foe(sim, { text: 'abcdefghijklmnop', lane: 2 });
+  foe(sim, { kind: 'snippet', text: 'z'.repeat(20) });
+  typeSlowly(sim, 'z'.repeat(20), 9); // nota A: 8 caracteres
+  assert.equal(other.progress, 8);
+  const strip = sim.events.find((e) => e.type === 'strip');
+  assert.equal(strip.text, 'abcdefgh');
+  assert.equal(strip.at, 0);
+});
+
+test('corrente: cada abate seguido vale 10% a mais, até 50%', () => {
+  const sim = arena();
+  for (const text of ['ab', 'cd', 'ef', 'gh', 'ij', 'kl', 'mn']) foe(sim, { text });
+  const gains = [];
+  for (const text of ['ab', 'cd', 'ef', 'gh', 'ij', 'kl', 'mn']) {
+    type(sim, text);
+    gains.push(sim.events.filter((e) => e.type === 'kill').at(-1).gain);
+  }
+  assert.deepEqual(gains, [10, 11, 12, 13, 14, 15, 15]);
+  assert.equal(sim.chain, 7);
+  assert.equal(sim.maxChain, 7);
+});
+
+test('corrente: acaba sem mira em 2 s, mas espera o abate de quem mirou a tempo', () => {
+  const sim = arena();
+  foe(sim, { text: 'ab' });
+  foe(sim, { text: 'cd' });
+  foe(sim, { text: 'ef' });
+  type(sim, 'ab');
+  for (let i = 0; i < CHAIN.gap - 1; i++) sim.step();
+  sim.input('c'); // mirou dentro da janela
+  for (let i = 0; i < 600; i++) sim.step(); // demora a terminar
+  sim.input('d');
+  assert.equal(sim.chain, 2);
+  for (let i = 0; i <= CHAIN.gap; i++) sim.step();
+  assert.equal(sim.chain, 0);
+  assert.deepEqual(sim.events.filter((e) => e.type === 'chainEnd'), [{ type: 'chainEnd', chain: 2 }]);
+  type(sim, 'ef');
+  assert.equal(sim.chain, 1);
+});
+
+test('corrente: um erro quebra', () => {
+  const sim = arena();
+  foe(sim, { text: 'ab' });
+  foe(sim, { text: 'cd' });
+  type(sim, 'ab');
+  sim.input('x');
+  assert.equal(sim.chain, 0);
+  type(sim, 'cd');
+  assert.equal(sim.chain, 1);
+});
+
+test('fora da campanha entra uma função a cada 60 caracteres sorteados', () => {
+  const sim = new Sim({ mode: 'endless', seed: 3 });
+  sim.integrity = 1e9; // ninguém digita, mas a partida não pode acabar
+  const snippets = new Set();
+  while (sim.activeTicks < TICK_RATE * 180) {
+    sim.step();
+    for (const e of sim.enemies) if (e.kind === 'snippet') snippets.add(e.id);
+  }
+  const perSnippet = sim.spawnedChars / snippets.size;
+  assert.ok(perSnippet >= 60 && perSnippet < 80, `uma função a cada ${perSnippet.toFixed(1)} caracteres`);
 });

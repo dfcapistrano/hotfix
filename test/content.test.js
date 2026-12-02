@@ -79,7 +79,7 @@ test('seed local do dia, rótulo e modo da simulação', () => {
 
 // ---------- conquistas e raio-x ----------
 
-const summary = (over = {}) => ({ bosses: 0, boons: 0, maxStreak: 0, grades: { S: 0, A: 0, B: 0, C: 0 }, wpm: 0, seconds: 0, won: false, trapsTyped: 0, ...over });
+const summary = (over = {}) => ({ bosses: 0, boons: 0, maxStreak: 0, maxMult: 1, maxChain: 0, grades: { S: 0, A: 0, B: 0, C: 0 }, wpm: 0, seconds: 0, won: false, trapsTyped: 0, ...over });
 const ids = (c, have = {}) => earned({ mode: 'endless', r: summary(), x: { perfectStages: 0 }, dailyStreak: 0, ...c }, have).map((a) => a.id);
 
 test('conquistas: cada uma sai uma vez só', () => {
@@ -89,8 +89,10 @@ test('conquistas: cada uma sai uma vez só', () => {
 });
 
 test('conquistas: condições', () => {
-  assert.ok(ids({ r: summary({ maxStreak: 175 }) }).includes('x8'));
-  assert.ok(!ids({ r: summary({ maxStreak: 174 }) }).includes('x8'));
+  assert.ok(ids({ r: summary({ maxMult: 8 }) }).includes('x8'));
+  assert.ok(!ids({ r: summary({ maxMult: 7, maxStreak: 300 }) }).includes('x8'));
+  assert.ok(ids({ r: summary({ maxChain: 10 }) }).includes('chain-10'));
+  assert.ok(!ids({ r: summary({ maxChain: 9 }) }).includes('chain-10'));
   assert.ok(ids({ r: summary({ grades: { S: 3, A: 0, B: 0, C: 0 } }) }).includes('all-s'));
   assert.ok(!ids({ r: summary({ grades: { S: 3, A: 1, B: 0, C: 0 } }) }).includes('all-s'));
   assert.ok(ids({ r: summary({ seconds: 300 }) }).includes('endless-5'));
