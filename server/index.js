@@ -100,6 +100,11 @@ const server = createServer((req, res) => {
 // mesmo numa conexão lenta.
 server.headersTimeout = 10_000;
 server.requestTimeout = 30_000;
+// Teto de conexões abertas ao mesmo tempo: segunda camada para os limites por
+// conta, contra muitas contas segurando corpos parados juntas. O Caddy fala
+// com o Node por um punhado de conexões reaproveitadas; 512 só é atingido
+// sob abuso.
+server.maxConnections = 512;
 server.listen(PORT, () => {
   console.log(`Hotfix em ${PUBLIC_URL} (login: ${loginMode})`);
 });

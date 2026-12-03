@@ -2,7 +2,8 @@
 
 ## Não versionado, 03/12/2026
 
-- Partida que levaria qualquer conta ao top 3 de um ranking passa por revisão antes de entrar; a regra de conta nova no top 10 continua
+- Segunda camada de limites: teto de 512 conexões no servidor e, no Caddy, corpo de até 2 MB e prazo de 15 s para corpo parado
+- [#17](https://github.com/dfcapistrano/hotfix/pull/17) Partida que levaria qualquer conta ao top 3 de um ranking passa por revisão antes de entrar; a regra de conta nova no top 10 continua
 
 ## Não versionado, 02/12/2026
 
