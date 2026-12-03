@@ -2,6 +2,7 @@
 
 ## Não versionado, 03/12/2026
 
+- [#19](https://github.com/dfcapistrano/hotfix/pull/19) Ranking com 10⁶ partidas: índices `runs_best` e `runs_board` levam `top`, `bests` e `standing` de segundos (ou minutos, com poucas contas no topo) para menos de 30 ms
 - Segunda camada de limites: teto de 512 conexões no servidor e, no Caddy, corpo de até 2 MB e prazo de 15 s para corpo parado
 
 ## Não versionado, 02/12/2026
