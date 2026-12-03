@@ -233,6 +233,14 @@ test('partida jogada antes de começar no relógio vai para revisão', () => {
   assert.equal(v.verdict, 'suspect');
 });
 
+test('envio atrasado de partida sem ponto de controle não conta como começo atrasado', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  // morte curta, sem ponto de controle, com o envio saindo 40 s depois do fim
+  const v = judge(sim, { checkpoints: [], elapsedMs: sim.tick * MS + 40000 });
+  assert.equal(v.measures.startLagMs, null);
+  assert.ok(!v.soft.includes('partida começou bem depois de emitida'), v.soft.join('; '));
+});
+
 test('duas pausas longas somando mais de 2 min vão para revisão', () => {
   const sim = typist({ seed: 11, player: 2 });
   // duas pausas de 70 s: só dois trechos atrasados, abaixo do mínimo dos sinais por contagem

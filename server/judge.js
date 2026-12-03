@@ -99,7 +99,7 @@ export const SIGNALS = {
   // amostra, que fica perto de zero; apertar por ela mandaria pausa curta para
   // revisão. A calibração só afrouxa estes, como os que recusam.
   cpGapMax: { measure: 'gapSegments', side: 'above', level: 'review', loosenOnly: true, enough: (n) => n.expected >= 3 },
-  cpStartMs: { measure: 'startLagMs', side: 'above', level: 'review', loosenOnly: true, enough: () => true },
+  cpStartMs: { measure: 'startLagMs', side: 'above', level: 'review', loosenOnly: true, enough: (n) => n.checkpoints >= 1 },
   cpPauseMaxMs: { measure: 'pauseMs', side: 'above', level: 'review', loosenOnly: true, enough: () => true },
 };
 
@@ -214,7 +214,11 @@ function checkpointMeasures({ log, ticks, checkpoints, issuedAt, elapsedMs, late
     if (d > lateMs) pauseMs += d;
     gap = Math.max(gap, points[i].tick - points[i - 1].tick);
   }
-  const startLagMs = points[1].lag;
+  // Atraso do começo só existe com ponto de controle: sem nenhum, points[1]
+  // é o fim da partida, e o atraso dele é o do envio (quadro atrasado com a
+  // aba em segundo plano na tela de fim, por exemplo). Essa espera já entra
+  // em pauseMs.
+  const startLagMs = n ? lags[0] : null;
 
   return {
     hard,
@@ -228,7 +232,7 @@ function checkpointMeasures({ log, ticks, checkpoints, issuedAt, elapsedMs, late
       trechosComPausa: late,
       atrasoSemPausa: round(driftShare, 3),
       maiorTrechoSemControle: round(gap / CHECKPOINT_TICKS, 1),
-      atrasoInicialS: round(startLagMs / 1000, 1),
+      atrasoInicialS: startLagMs === null ? null : round(startLagMs / 1000, 1),
       pausaTotalS: round(pauseMs / 1000, 1),
     },
   };
