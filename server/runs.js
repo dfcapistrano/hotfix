@@ -13,11 +13,16 @@ import { SIM_VERSION, TICK_RATE } from '../src/sim.js';
 const STATUS = { human: 'accepted', suspect: 'review', bot: 'rejected' };
 const MODES = ['campaign', 'endless', 'daily'];
 // O juiz não separa um script que imita o ritmo de gente em tempo real, nem a
-// partida do desafio ensaiada antes (a seed do dia é pública). O que segura o
-// topo do ranking contra isso é olho humano: partida que entraria entre as
-// WATCHED_TOP primeiras de um ranking, vinda de conta com menos de
-// NEW_ACCOUNT_RUNS partidas aceitas, vai para revisão. Quem joga sempre não
-// passa por aqui, e conta criada para trapacear não chega ao topo sozinha.
+// partida do desafio ensaiada antes (a seed do dia é a mesma em toda partida
+// do dia, e qualquer conta logada a recebe ao começar uma). O que segura o
+// topo do ranking contra isso é olho humano, em duas regras:
+// - partida que levaria a conta ao pódio (as PODIUM primeiras posições) de
+//   qualquer ranking vai para revisão, seja a conta nova ou antiga;
+// - partida que a levaria às WATCHED_TOP primeiras, vinda de conta com menos
+//   de NEW_ACCOUNT_RUNS partidas aceitas, também vai.
+// Quem joga sempre só passa por aqui quando chega ao pódio, e conta criada
+// para trapacear não chega ao topo sozinha.
+const PODIUM = 3;
 const WATCHED_TOP = 10;
 const NEW_ACCOUNT_RUNS = 10;
 // Pontos de controle: no máximo um a cada 3 s, e o bastante para uma hora de jogo.
@@ -226,10 +231,13 @@ export async function submitRun(req, res, id) {
     flags.soft = [...flags.soft, `partida idêntica à de @${twin}`];
     if (status === 'accepted') status = 'review';
   }
-  if (status === 'accepted' && db.acceptedCount(user.id) < NEW_ACCOUNT_RUNS) {
+  if (status === 'accepted') {
     const position = db.wouldRank(user.id, run.mode, run.day, verdict.summary.score);
-    if (position !== null && position <= WATCHED_TOP) {
-      flags.soft = [...flags.soft, `conta nova entrando no top ${WATCHED_TOP}`];
+    const watched = [];
+    if (position !== null && position <= WATCHED_TOP && db.acceptedCount(user.id) < NEW_ACCOUNT_RUNS) watched.push(`conta nova entrando no top ${WATCHED_TOP}`);
+    if (position !== null && position <= PODIUM) watched.push(`entrando no top ${PODIUM}`);
+    if (watched.length) {
+      flags.soft = [...flags.soft, ...watched];
       status = 'review';
     }
   }
@@ -243,7 +251,8 @@ export async function submitRun(req, res, id) {
   });
 }
 
-// Desafio de hoje: a seed é a mesma para todo mundo, então não é segredo.
+// Desafio de hoje: a seed é a mesma para todo mundo e chega a qualquer conta
+// que comece uma partida do desafio, então não é segredo.
 // Quem joga sem login usa esta seed e fica só no ranking do navegador.
 export function daily(req, res) {
   const now = Date.now();

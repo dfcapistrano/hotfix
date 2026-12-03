@@ -108,6 +108,16 @@ async function veteran(handle) {
   for (let i = 0; i < 10; i++) insert.run(randomUUID(), id);
   return cookie;
 }
+// Três contas com placar bem alto no ranking: o pódio fica ocupado, e a
+// partida de teste que vem depois entra em quarto, sem passar por revisão.
+const PODIUM = ['podio-1', 'podio-2', 'podio-3'];
+async function podium(mode, day = null) {
+  for (const [i, handle] of PODIUM.entries()) {
+    await login(handle);
+    const { id } = raw.prepare('SELECT id FROM users WHERE handle = ?').get(handle);
+    raw.prepare("INSERT INTO runs (id, user_id, mode, day, seed, issued_at, status, score, submitted_at) VALUES (?, ?, ?, ?, 1, ?, 'accepted', ?, ?)").run(randomUUID(), id, mode, day, Date.now(), 50_000_000 - i, Date.now());
+  }
+}
 // Um valor assinado com o segredo do servidor de teste, como util.js assina.
 function sign(payload) {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -265,14 +275,20 @@ test('uma partida nova por conta a cada 1,5 s', async () => {
 
 // ---------- partida que vale ----------
 
-test('desafio do dia: partida honesta entra no ranking', async () => {
+test('desafio do dia: partida honesta entra no ranking; no pódio, só depois de revisada', async () => {
   const cookie = await veteran('honesta');
   const day = dayKey();
   assert.equal((await get('/api/daily')).json.seed, DAILY_SEED);
+  const score = dailyTypist().summary().score;
+  // conta antiga que chegaria ao pódio do desafio passa por revisão
+  const top = await playRanked(cookie, 'daily', dailyTypist);
+  assert.deepEqual(top.res.json, { status: 'review', score, position: null });
+  assert.deepEqual(JSON.parse(row(top.run.id).flags).soft, ['entrando no top 3']);
+  // com o pódio ocupado, a mesma partida entra direto em quarto
+  await podium('daily', day);
   const { run, game, res } = await playRanked(cookie, 'daily', dailyTypist);
   assert.deepEqual([run.seed, run.day], [DAILY_SEED, day]);
-  const score = dailyTypist().summary().score;
-  assert.deepEqual(res.json, { status: 'accepted', score, position: 1 });
+  assert.deepEqual(res.json, { status: 'accepted', score, position: 4 });
 
   const saved = row(run.id);
   assert.equal(saved.status, 'accepted');
@@ -282,11 +298,12 @@ test('desafio do dia: partida honesta entra no ranking', async () => {
 
   const board = (await get('/api/leaderboard?mode=daily', { cookie })).json;
   assert.equal(board.day, day);
-  assert.deepEqual(board.rows.map((r) => [r.handle, r.score]), [['honesta', score]]);
-  assert.deepEqual(board.you, { position: 1, score });
+  assert.deepEqual(board.rows.map((r) => r.handle), [...PODIUM, 'honesta']);
+  assert.equal(board.rows[3].score, score);
+  assert.deepEqual(board.you, { position: 4, score });
   const daily = (await get('/api/daily', { cookie })).json;
-  assert.equal(daily.players, 1);
-  assert.deepEqual(daily.you, { position: 1, score });
+  assert.equal(daily.players, 4);
+  assert.deepEqual(daily.you, { position: 4, score });
   assert.ok(daily.resetsIn > 0 && daily.resetsIn <= 86400000);
   // sem login: mesma lista, sem "você"
   assert.equal((await get('/api/leaderboard?mode=daily')).json.you, null);
@@ -294,10 +311,11 @@ test('desafio do dia: partida honesta entra no ranking', async () => {
 
 test('o placar enviado pelo cliente não conta', async () => {
   const cookie = await veteran('mentiroso');
+  await podium('endless');
   const { res } = await playRanked(cookie, 'endless', (seed) => idle({ seed }), { tamper: (body) => ({ ...body, score: 999999999, summary: { score: 999999999 } }) });
   assert.equal(res.json.status, 'accepted');
   assert.ok(res.json.score < 1000);
-  assert.deepEqual((await get('/api/leaderboard?mode=endless')).json.rows.map((r) => r.handle), ['mentiroso']);
+  assert.deepEqual((await get('/api/leaderboard?mode=endless')).json.rows.map((r) => r.handle), [...PODIUM, 'mentiroso']);
 });
 
 test('o mesmo log do desafio em outra conta vai para revisão', async () => {
@@ -306,7 +324,7 @@ test('o mesmo log do desafio em outra conta vai para revisão', async () => {
   assert.equal(res.json.status, 'review');
   assert.equal(res.json.position, null);
   assert.ok(JSON.parse(row(run.id).flags).soft.includes('partida idêntica à de @honesta'));
-  assert.deepEqual((await get('/api/leaderboard?mode=daily')).json.rows.map((r) => r.handle), ['honesta']);
+  assert.deepEqual((await get('/api/leaderboard?mode=daily')).json.rows.map((r) => r.handle), [...PODIUM, 'honesta']);
 });
 
 test('cópia do desafio com uma tecla que o jogo ignora também vai para revisão', async () => {
@@ -350,10 +368,11 @@ test('posição de quem está logado: só placar aceito maior fica à frente', a
   // partida aceita esvazia o cache: as linhas acima já valem no pedido seguinte
   assert.equal((await playRanked(await veteran('gatilho'), 'endless', (seed) => idle({ seed }))).res.json.status, 'accepted');
   const you = async (handle) => (await get('/api/leaderboard?mode=endless', { cookie: cookies[handle] })).json.you;
-  assert.deepEqual(await you('lider'), { position: 1, score: 900000 });
-  assert.deepEqual(await you('empate'), { position: 1, score: 900000 });
-  assert.deepEqual(await you('terceiro'), { position: 3, score: 850000 });
-  assert.deepEqual(await you('quarto'), { position: 4, score: 800000 });
+  // as três primeiras posições são do pódio do teste do placar
+  assert.deepEqual(await you('lider'), { position: 4, score: 900000 });
+  assert.deepEqual(await you('empate'), { position: 4, score: 900000 });
+  assert.deepEqual(await you('terceiro'), { position: 6, score: 850000 });
+  assert.deepEqual(await you('quarto'), { position: 7, score: 800000 });
 });
 
 // ---------- partida que não vale ----------
@@ -489,11 +508,11 @@ test('ponto de controle: sincronia, intervalo, relógio e formato', async () => 
 
 // ---------- o servidor por dentro ----------
 
-test('conta nova entrando no top 10 vai para revisão; fora do top 10, ou veterana, entra', async () => {
+test('conta nova entrando no top 10 vai para revisão; fora do top 10, ou veterana fora do pódio, entra', async () => {
   const fresh = await login('estreante');
   const first = await playRanked(fresh, 'endless', (seed) => idle({ seed }));
   assert.deepEqual([first.res.json.status, first.res.json.position], ['review', null]);
-  assert.ok(JSON.parse(row(first.run.id).flags).soft.includes('conta nova entrando no top 10'));
+  assert.deepEqual(JSON.parse(row(first.run.id).flags).soft, ['conta nova entrando no top 10']);
   // com dez contas bem à frente, a mesma partida de conta nova não mexe no topo
   for (let i = 0; i < 10; i++) {
     await login(`topo${i}`);
@@ -509,9 +528,15 @@ test('conta nova entrando no top 10 vai para revisão; fora do top 10, ou vetera
   const later = await playRanked(idler, 'endless', (seed) => idle({ seed }));
   assert.equal(later.res.json.status, 'accepted');
   assert.ok(later.res.json.position > 10);
-  // e conta com dez partidas aceitas entra direto, mesmo em primeiro
-  const known = await playRanked(await veteran('veterana'), 'campaign', (seed) => idle({ mode: 'campaign', seed }));
-  assert.deepEqual([known.res.json.status, known.res.json.position], ['accepted', 1]);
+  // conta com dez partidas aceitas que chegaria ao pódio também vai para revisão
+  const veterana = await veteran('veterana');
+  const known = await playRanked(veterana, 'campaign', (seed) => idle({ mode: 'campaign', seed }));
+  assert.deepEqual([known.res.json.status, known.res.json.position], ['review', null]);
+  assert.deepEqual(JSON.parse(row(known.run.id).flags).soft, ['entrando no top 3']);
+  // e fora do pódio entra direto, mesmo no top 10
+  await podium('campaign');
+  const fourth = await playRanked(veterana, 'campaign', (seed) => idle({ mode: 'campaign', seed }));
+  assert.deepEqual([fourth.res.json.status, fourth.res.json.position], ['accepted', 4]);
 });
 
 test('nenhum pedido acima virou erro interno', () => {
