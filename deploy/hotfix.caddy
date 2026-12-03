@@ -9,5 +9,15 @@ hotfix.dxfx.dev {
 		-Server
 	}
 
+	# Segunda camada para os limites do app: o maior corpo aceito lá é 1,5 MB
+	# (o log de uma partida longa). Corpo maior é recusado aqui, sem chegar
+	# ao Node, e corpo parado por 15 s é cortado.
+	request_body {
+		max_size 2MB
+	}
+	timeouts {
+		read_timeout 15s
+	}
+
 	reverse_proxy 127.0.0.1:3040
 }
