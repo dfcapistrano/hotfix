@@ -2,6 +2,7 @@
 
 ## Não versionado, 03/12/2026
 
+- [#19](https://github.com/dfcapistrano/hotfix/pull/19) Ranking com 10⁶ partidas: índices `runs_best` e `runs_board` levam `top`, `bests` e `standing` de segundos (ou minutos, com poucas contas no topo) para menos de 30 ms
 - Segunda camada de limites: teto de 512 conexões no servidor e, no Caddy, corpo de até 2 MB e prazo de 15 s para corpo parado
 - [#17](https://github.com/dfcapistrano/hotfix/pull/17) Partida que levaria qualquer conta ao top 3 de um ranking passa por revisão antes de entrar; a regra de conta nova no top 10 continua
 - [#18](https://github.com/dfcapistrano/hotfix/pull/18) Cookie de sessão sem geração (`gen`) ou sem tipo (`typ`) deixa de valer: quem entrou antes de 03/12/2026 entra de novo uma vez

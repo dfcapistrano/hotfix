@@ -118,6 +118,37 @@ test('ranking: no empate fica na frente quem enviou primeiro', () => {
   assert.deepEqual(db.top(mode, null, 2).map((r) => r.handle), ['cedo', 'tarde']);
 });
 
+test('ranking: placar repetido da mesma conta aparece uma vez, com o primeiro envio', () => {
+  const mode = 'repeat';
+  const [a, b] = [user('rep-a'), user('rep-b')];
+  // rep-a só fica na frente se valer o envio de 1000, antes do 1500 de rep-b
+  played(a, 700, { mode, at: 3000 });
+  played(a, 700, { mode, at: 1000 });
+  played(a, 700, { mode, at: 2000 });
+  played(b, 700, { mode, at: 1500 });
+  played(b, 600, { mode, at: 500 });
+  assert.deepEqual(db.top(mode).map((r) => [r.handle, r.score]), [['rep-a', 700], ['rep-b', 700]]);
+  assert.deepEqual(db.standing(b.id, mode), { position: 1, score: 700 }); // empate não fica à frente
+  assert.equal(db.players(mode), 2);
+});
+
+test('ranking: as consultas da melhor partida por conta saem do índice, sem ler as partidas da conta', () => {
+  const explain = (q, ...args) => raw.prepare('EXPLAIN QUERY PLAN ' + q).all(...args).map((r) => r.detail).join(' | ');
+  // top lê as partidas já na ordem do ranking e para no último jogador
+  const top = explain(`SELECT r.score FROM runs r JOIN users u ON u.id = r.user_id
+    WHERE r.mode = ? AND r.day IS ? AND r.status = 'accepted' AND r.rowid = (
+      SELECT b.rowid FROM runs b WHERE b.user_id = r.user_id AND b.mode = ? AND b.day IS ? AND b.status = 'accepted'
+      ORDER BY b.score DESC, b.submitted_at ASC LIMIT 1)
+    ORDER BY r.score DESC, r.submitted_at ASC LIMIT ?`, 'daily', '2026-12-01', 'daily', '2026-12-01', 50);
+  assert.match(top, /SEARCH r USING INDEX runs_board/);
+  assert.doesNotMatch(top, /TEMP B-TREE/);
+  // a subconsulta correlacionada de top, que roda uma vez por linha do ranking
+  const sub = explain("SELECT b.rowid FROM runs b WHERE b.user_id = ? AND b.mode = ? AND b.day IS ? AND b.status = 'accepted' ORDER BY b.score DESC, b.submitted_at ASC LIMIT 1", 1, 'endless', null);
+  assert.match(sub, /COVERING INDEX runs_best/);
+  assert.doesNotMatch(sub, /TEMP B-TREE/);
+  assert.match(explain("SELECT user_id, MAX(score) FROM runs WHERE mode = ? AND day IS ? AND status = 'accepted' GROUP BY user_id", 'daily', '2026-12-01'), /COVERING INDEX runs_best/);
+});
+
 test('desafio do dia: cada dia tem seu ranking', () => {
   const [a, b] = [user(), user()];
   played(a, 300, { mode: 'daily', day: '2026-11-29' });
