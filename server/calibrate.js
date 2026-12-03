@@ -22,12 +22,25 @@
 
 import { judgeRun, signalFires, DEFAULTS, SIGNALS, TUNING } from './judge.js';
 
+// A janela que review.js lê do banco: as partidas mais novas de cada conta,
+// até WINDOW_PER_ACCOUNT (o dobro do que entra na amostra, para refazer o
+// ritmo habitual), e só de contas com MIN_ACCOUNT_DAYS dias ou mais. Conta
+// criada para empurrar a calibração precisa esperar antes de contar.
+export const WINDOW_PER_ACCOUNT = 20;
+export const MIN_ACCOUNT_DAYS = 7;
 const MIN_SAMPLE = 30; // partidas com a medida para valer uma sugestão
 const MIN_PLAYERS = 5; // e de quantas contas diferentes elas têm de vir
 const EDGE = 0.01; // fatia de gente que pode ficar do lado errado do limiar
 const HISTORY = 10; // quantas partidas aceitas formam o ritmo habitual
 const PER_ACCOUNT = 10; // partidas mais recentes de cada conta que entram na amostra
 const BACKING = 3; // contas diferentes que precisam chegar à borda para ela valer
+// Num limiar que recusa, quem está na borda pode estar empurrando: afrouxar
+// pede bem mais contas lá. Com menos, ele fica onde está.
+const BACKING_HARD = 10;
+// Partida quase sem tecla (deixar a prod cair sem digitar) não diz nada sobre
+// como gente digita, e um monte delas puxava a borda dos sinais sem amostra
+// mínima, como o pico de velocidade, para zero.
+const MIN_KEYS = 50;
 const MAX_LOOSEN = 0.2; // fatia do valor atual que um limiar pode afrouxar por calibração
 // [mais sensível, mais duro] da mesma medida: o primeiro não pode passar do segundo
 const PAIRS = [['cvSoft', 'cvHard'], ['modeSoft', 'modeHard'], ['peakSoft', 'peakHard'], ['fastLockSoft', 'fastLockHard'], ['cpLateSoft', 'cpLateHard'], ['cpDriftSoft', 'cpDriftReview']];
@@ -62,7 +75,7 @@ function trimmed(entries) {
 // amostra, mas nunca além do ponto que BACKING contas diferentes alcançam.
 // points: [{ value, userId }]. Devolve { value, accounts } com as contas que
 // estão nessa borda ou além dela.
-function edgeOf(points, side) {
+function edgeOf(points, side, backing = BACKING) {
   const sign = side === 'below' ? 1 : -1; // ordena do mais extremo para o menos
   const sorted = [...points].sort((a, b) => sign * (a.value - b.value));
   const q = quantile(sortNum(points.map((p) => p.value)), side === 'below' ? EDGE : 1 - EDGE);
@@ -70,7 +83,7 @@ function edgeOf(points, side) {
   let backed = null;
   for (const p of sorted) {
     accounts.add(p.userId);
-    if (accounts.size >= BACKING) {
+    if (accounts.size >= backing) {
       backed = p.value;
       break;
     }
@@ -97,6 +110,8 @@ function judgeAll(runs, tuning) {
 // runs: [{ userId, mode, seed, log, ticks, elapsedMs, checkpoints, issuedAt,
 // status, reviewed, client }] em ordem de envio; status é accepted, review ou
 // rejected, e client são as métricas que o navegador mandou (ou null).
+// log e checkpoints podem vir do banco a cada leitura (review.js): só
+// judgeAll os lê, e nada os guarda depois de julgar a partida.
 export function calibrate(runs, tuning = TUNING) {
   const now = judgeAll(runs, tuning);
   const valid = runs.map((run, i) => ({ run, verdict: now[i] })).filter((e) => e.verdict.ok);
@@ -108,7 +123,7 @@ export function calibrate(runs, tuning = TUNING) {
   for (const [key, signal] of Object.entries(SIGNALS)) {
     const having = (set) => set.filter((e) => signal.enough(e.verdict.counts) && Number.isFinite(e.verdict.measures[signal.measure]));
     const values = (set) => sortNum(having(set).map((e) => e.verdict.measures[signal.measure]));
-    const kept = trimmed(having(people));
+    const kept = trimmed(having(people).filter((e) => e.verdict.metrics.teclas >= MIN_KEYS));
     const sample = sortNum(kept.map((e) => e.verdict.measures[signal.measure]));
     const row = {
       key,
@@ -125,7 +140,9 @@ export function calibrate(runs, tuning = TUNING) {
       loosens: false,
       edgeAccounts: [],
     };
-    const edge = row.n >= MIN_SAMPLE && row.players >= MIN_PLAYERS ? edgeOf(kept.map((e) => ({ value: e.verdict.measures[signal.measure], userId: e.run.userId })), signal.side) : null;
+    const enoughSample = row.n >= MIN_SAMPLE && row.players >= MIN_PLAYERS;
+    const edge = enoughSample ? edgeOf(kept.map((e) => ({ value: e.verdict.measures[signal.measure], userId: e.run.userId })), signal.side, signal.level === 'hard' ? BACKING_HARD : BACKING) : null;
+    if (enoughSample && !edge && signal.level === 'hard') row.suggestion = row.current;
     if (edge) {
       // folga além da borda: 10% num limiar que recusa, 5% nos outros
       const safe = away(edge.value, signal.side, signal.level === 'hard' ? 0.1 : 0.05);
@@ -135,7 +152,7 @@ export function calibrate(runs, tuning = TUNING) {
         row.suggestion = tidy(stricter(floor, safe, signal.side) ? floor : safe);
         row.loosens = row.suggestion !== row.current;
         row.edgeAccounts = edge.accounts;
-      } else row.suggestion = signal.level === 'hard' ? row.current : tidy((row.current + safe) / 2);
+      } else row.suggestion = signal.level === 'hard' || signal.loosenOnly ? row.current : tidy((row.current + safe) / 2);
     }
     rows.push(row);
   }
@@ -171,6 +188,7 @@ export function calibrate(runs, tuning = TUNING) {
 
   return {
     total: runs.length,
+    accounts: new Set(runs.map((r) => r.userId)).size,
     unreadable: runs.length - valid.length,
     people: people.length,
     reviewed: people.filter((e) => e.run.reviewed).length,
@@ -180,6 +198,8 @@ export function calibrate(runs, tuning = TUNING) {
     minPlayers: MIN_PLAYERS,
     perAccount: PER_ACCOUNT,
     backing: BACKING,
+    backingHard: BACKING_HARD,
+    minKeys: MIN_KEYS,
     rows,
     suggested,
     // o JUDGE_TUNING inteiro: o que já estava trocado no ambiente mais a sugestão
@@ -196,9 +216,9 @@ const num = (x) => (x === null ? '-' : String(tidy(x)));
 // O resultado de calibrate() em linhas de texto, para o terminal.
 export function report(c) {
   const lines = [];
-  lines.push(`${c.total} partidas com log: ${c.people} aceitas (${c.reviewed} na revisão manual), ${c.rejected} recusadas, ${c.pending} aguardando revisão${c.unreadable ? `, ${c.unreadable} que esta versão não refaz` : ''}.`);
+  lines.push(`${c.total} partidas com log, de ${c.accounts} contas com ${MIN_ACCOUNT_DAYS} dias ou mais (até ${WINDOW_PER_ACCOUNT} por conta): ${c.people} aceitas (${c.reviewed} na revisão manual), ${c.rejected} recusadas, ${c.pending} aguardando revisão${c.unreadable ? `, ${c.unreadable} que esta versão não refaz` : ''}.`);
   if (!c.people) return [...lines, 'Sem partidas aceitas não há o que calibrar.'];
-  lines.push(`Medidas das partidas aceitas, até ${c.perAccount} por conta. Sugestão só com ${c.minSample} ou mais partidas que tenham a medida, de ${c.minPlayers} ou mais contas.`, '');
+  lines.push(`Medidas das partidas aceitas com ${c.minKeys} teclas ou mais, até ${c.perAccount} por conta. Sugestão só com ${c.minSample} ou mais partidas que tenham a medida, de ${c.minPlayers} ou mais contas.`, '');
   const table = [['limiar', 'efeito', 'dispara se', 'atual', 'n', '1%', 'mediana', '99%', 'disparou', 'recusadas', 'sugerido']];
   for (const r of c.rows) {
     table.push([r.key, LEVEL[r.level], `${r.measure} ${SIDE[r.side]}`, num(r.current), String(r.n), num(r.low), num(r.median), num(r.high), `${r.fired}/${c.people}`, num(r.rejectedMedian), r.suggestion === null ? 'amostra pequena' : r.suggestion === r.current ? 'manter' : `${num(r.suggestion)}${r.loosens ? ' (afrouxa)' : ''}`]);
@@ -210,7 +230,7 @@ export function report(c) {
 
   const loosened = c.rows.filter((r) => r.loosens);
   if (loosened.length) {
-    lines.push('', `Afrouxar pede cuidado: bot que o juiz aceitou também está na amostra. A borda só conta onde ${c.backing} contas chegam; confira as partidas delas antes de aplicar.`);
+    lines.push('', `Afrouxar pede cuidado: bot que o juiz aceitou também está na amostra. A borda só conta onde ${c.backing} contas chegam (${c.backingHard} num limiar que recusa); confira as partidas delas antes de aplicar.`);
     for (const r of loosened) lines.push(`  ${r.key}: contas ${r.edgeAccounts.map((id) => c.names?.[id] ?? id).join(', ')}`);
   }
 

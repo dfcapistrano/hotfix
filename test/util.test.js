@@ -87,4 +87,23 @@ test('corpo JSON: tipo errado e tamanho', async () => {
   await rejects(readJson(request('{}', null)), 415);
   await rejects(readJson(request(JSON.stringify({ x: 'a'.repeat(200) })), 100), 413);
   assert.ok(await readJson(request(JSON.stringify({ x: 'a'.repeat(50) })), 100));
+  // o tamanho declarado acima do teto já é recusado, antes de ler qualquer byte
+  const declared = request('{}');
+  declared.headers['content-length'] = '101';
+  await rejects(readJson(declared, 100), 413);
+});
+
+test('corpo JSON em pedaços de 1 byte chega inteiro', async () => {
+  const text = JSON.stringify({ log: Array.from({ length: 3000 }, (_, i) => [i, 'é']) });
+  const req = Readable.from([...Buffer.from(text)].map((b) => Buffer.from([b])));
+  req.headers = { 'content-type': 'application/json' };
+  assert.equal((await readJson(req)).log.length, 3000);
+});
+
+test('corpo interrompido no meio é pedido inválido, não erro interno', async () => {
+  const req = new Readable({ read() {} });
+  req.headers = { 'content-type': 'application/json' };
+  req.push('{"a":');
+  setImmediate(() => req.destroy(new Error('aborted')));
+  await rejects(readJson(req), 400);
 });
