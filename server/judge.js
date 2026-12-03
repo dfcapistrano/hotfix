@@ -217,7 +217,8 @@ function checkpointMeasures({ log, ticks, checkpoints, issuedAt, elapsedMs, late
   // Atraso do começo só existe com ponto de controle: sem nenhum, points[1]
   // é o fim da partida, e o atraso dele é o do envio (quadro atrasado com a
   // aba em segundo plano na tela de fim, por exemplo). Essa espera já entra
-  // em pauseMs.
+  // em pauseMs. Não é brecha: a partida mais curta passa de três trechos, e
+  // sem ponto de controle nenhum cpGapMax já a manda para revisão.
   const startLagMs = n ? lags[0] : null;
 
   return {

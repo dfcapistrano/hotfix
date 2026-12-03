@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { DEFAULTS, LIMITS, SIGNALS, chainHash, judgeRun, shapeError, signalFires, tooFast } from '../server/judge.js';
 import { calibrate, report } from '../server/calibrate.js';
 import { CANARY, DECOYS } from '../src/content.js';
-import { TICK_RATE } from '../src/sim.js';
+import { CHECKPOINT_TICKS, TICK_RATE } from '../src/sim.js';
 import { checkpoints, idle, metronome, paster, sent, typesOnce, typist } from './helpers.js';
 
 const MS = 1000 / TICK_RATE;
@@ -234,11 +234,15 @@ test('partida jogada antes de começar no relógio vai para revisão', () => {
 });
 
 test('envio atrasado de partida sem ponto de controle não conta como começo atrasado', () => {
+  // envio saindo 40 s depois do fim, sem nenhum ponto de controle
   const sim = typist({ seed: 11, player: 2 });
-  // morte curta, sem ponto de controle, com o envio saindo 40 s depois do fim
   const v = judge(sim, { checkpoints: [], elapsedMs: sim.tick * MS + 40000 });
   assert.equal(v.measures.startLagMs, null);
   assert.ok(!v.soft.includes('partida começou bem depois de emitida'), v.soft.join('; '));
+  // segurar os pontos de controle não escapa: a partida mais curta passa de
+  // três trechos, e o trecho sem ponto de controle já manda para revisão
+  assert.ok(idle().tick >= 3 * CHECKPOINT_TICKS);
+  assert.ok(v.soft.includes('trecho longo sem ponto de controle'), v.soft.join('; '));
 });
 
 test('duas pausas longas somando mais de 2 min vão para revisão', () => {
