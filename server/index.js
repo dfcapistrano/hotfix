@@ -87,13 +87,20 @@ async function route(req, res) {
   throw new HttpError(404, 'não encontrado');
 }
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   route(req, res).catch((err) => {
     if (!(err instanceof HttpError)) console.error(err);
     if (res.headersSent) return res.end();
     json(res, err instanceof HttpError ? err.status : 500, { error: err instanceof HttpError ? err.message : 'erro interno' });
   });
-}).listen(PORT, () => {
+});
+// Pedido que não chega inteiro em 30 s é cortado. O padrão do Node é 300 s, e
+// um corpo mandado devagar ficava esse tempo todo ocupando memória. O maior
+// envio de verdade (o log de uma partida de uma hora) cabe nisso com folga
+// mesmo numa conexão lenta.
+server.headersTimeout = 10_000;
+server.requestTimeout = 30_000;
+server.listen(PORT, () => {
   console.log(`Hotfix em ${PUBLIC_URL} (login: ${loginMode})`);
 });
 
@@ -101,7 +108,7 @@ createServer((req, res) => {
 function sweep() {
   try {
     const { runs, logs } = db.purge({ keepLogs: LOG_KEEP });
-    if (runs || logs) console.log(`Faxina: ${runs} partida(s) nunca enviada(s) e ${logs} log(s) antigo(s) removidos.`);
+    if (runs || logs) console.log(`Faxina: ${runs} partida(s) sem placar e ${logs} log(s) antigo(s) removidos.`);
   } catch (err) {
     console.error('A faxina do banco falhou:', err);
   }

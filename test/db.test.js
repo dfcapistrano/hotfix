@@ -31,7 +31,7 @@ const summary = (score) => ({ score, wpm: 40, accuracy: 97, stageName: 'CSS', wo
 // Uma partida já julgada. `at` fixa a hora de envio (a ordem importa nos testes).
 function played(u, score, { mode = 'endless', day = null, status = 'accepted', log = '[]', hash = null, at = null, flags = { hard: [], soft: [], metrics: {} } } = {}) {
   const id = issue(u, { mode, day });
-  assert.equal(db.finishRun(id, status, summary(score), flags, log, hash, 2), true);
+  assert.equal(db.finishRun(id, status, summary(score), flags, log, hash, 2, hash), true);
   if (at !== null) raw.prepare('UPDATE runs SET submitted_at = ? WHERE id = ?').run(at, id);
   return id;
 }
@@ -43,8 +43,17 @@ test('usuário: o mesmo id externo atualiza @ e nome', () => {
   const a = db.upsertUser({ externalId: 'github:1', handle: 'ana', name: 'Ana' });
   const b = db.upsertUser({ externalId: 'github:1', handle: 'ana-dev', name: 'Ana Dev' });
   assert.equal(b.id, a.id);
-  assert.deepEqual({ ...db.userById(a.id) }, { id: a.id, handle: 'ana-dev', name: 'Ana Dev' });
+  assert.deepEqual({ ...db.userById(a.id) }, { id: a.id, handle: 'ana-dev', name: 'Ana Dev', session_gen: 0 });
   assert.equal(db.userById(999999), null);
+});
+
+test('usuário: sair incrementa a geração das sessões, e entrar de novo não volta atrás', () => {
+  const a = db.upsertUser({ externalId: 'github:2', handle: 'bia', name: 'Bia' });
+  assert.equal(a.session_gen, 0);
+  assert.equal(db.endSessions(a.id), true);
+  assert.equal(db.userById(a.id).session_gen, 1);
+  assert.equal(db.upsertUser({ externalId: 'github:2', handle: 'bia', name: 'Bia' }).session_gen, 1);
+  assert.equal(db.endSessions(999999), false);
 });
 
 test('emitir partida abandona a anterior da mesma conta, e só dela', () => {
@@ -58,6 +67,16 @@ test('emitir partida abandona a anterior da mesma conta, e só dela', () => {
   assert.equal(db.run(other).status, 'issued');
   assert.ok(db.lastIssuedAt(a.id) > 0);
   assert.equal(db.lastIssuedAt(999999), 0);
+});
+
+test('espera entre partidas: a última emissão sai do índice, sem varrer as partidas da conta', () => {
+  const a = user();
+  issue(a, { at: 5000 });
+  issue(a, { at: 9000 });
+  issue(a, { at: 7000 });
+  assert.equal(db.lastIssuedAt(a.id), 9000);
+  const plan = raw.prepare('EXPLAIN QUERY PLAN SELECT MAX(issued_at) AS at FROM runs WHERE user_id = ?').all(a.id).map((r) => r.detail).join(' ');
+  assert.match(plan, /runs_user_issued/);
 });
 
 test('uma partida só fecha uma vez', () => {
@@ -88,6 +107,7 @@ test('ranking: a melhor partida aceita de cada jogador', () => {
   assert.deepEqual(db.standing(b.id, mode), { position: 2, score: 800 });
   assert.equal(db.standing(c.id, mode), null);
   assert.equal(db.players(mode), 2);
+  assert.deepEqual(db.bests(mode).map((r) => [r.user_id, r.score]).sort((x, y) => y[1] - x[1]), [[a.id, 900], [b.id, 800]]);
 });
 
 test('ranking: no empate fica na frente quem enviou primeiro', () => {
@@ -116,7 +136,7 @@ test('seed do dia: a primeira sorteada fica', () => {
   assert.equal(db.dailySeed('2030-01-02', 333), 333);
 });
 
-test('log repetido: só conta o de outra conta, no mesmo dia', () => {
+test('partida repetida: só conta a de outra conta, no mesmo dia', () => {
   const [a, b] = [user('gemeo_a'), user('gemeo_b')];
   const day = '2026-10-10';
   played(a, 100, { mode: 'daily', day, hash: 'igual' });
@@ -149,6 +169,27 @@ test('revisão manual: lista as pendentes e muda o status', () => {
   assert.equal(db.setStatus('nao-existe', 'accepted'), false);
 });
 
+test('revisão manual: uma conta não enche a lista das pendentes', () => {
+  const flood = user();
+  const other = user();
+  const ids = [10, 70, 30, 60, 20, 50, 40].map((score) => played(flood, score, { status: 'review' }));
+  const real = played(other, 1, { status: 'review' });
+  const mine = (rows) => rows.filter((p) => p.handle === flood.handle);
+  let rows = db.pending();
+  // só as 5 de maior placar da conta, e a última diz quantas ficaram de fora
+  assert.deepEqual(mine(rows).map((p) => p.score), [70, 60, 50, 40, 30]);
+  assert.deepEqual(mine(rows).map((p) => p.more), [0, 0, 0, 0, 2]);
+  // a partida de outra conta não fica escondida atrás delas
+  assert.ok(rows.some((p) => p.id === real && p.more === 0));
+  // decidida uma, a próxima da mesma conta aparece
+  db.setStatus(ids[1], 'rejected');
+  rows = db.pending();
+  assert.deepEqual(mine(rows).map((p) => p.score), [60, 50, 40, 30, 20]);
+  assert.deepEqual(mine(rows).map((p) => p.more), [0, 0, 0, 0, 1]);
+  assert.equal(mine(db.pending(10)).length, 6);
+  for (const id of [...ids, real]) db.setStatus(id, 'rejected');
+});
+
 test('pontos de controle: guardados em ordem e apagados com a partida sem log', () => {
   const id = issue(user());
   checkpoint(id, 1);
@@ -164,6 +205,28 @@ test('pontos de controle: guardados em ordem e apagados com a partida sem log', 
   checkpoint(kept);
   db.finishRun(kept, 'accepted', summary(1), {}, '[]', 'h', 2);
   assert.equal(cpCount(kept), 1);
+});
+
+test('calibração: a lista de julgadas não traz o log, lido um por vez', () => {
+  const id = played(user(), 7, { log: '[[1,"a"]]' });
+  const listed = db.judged(100000).find((j) => j.id === id);
+  assert.ok(listed);
+  assert.equal('log' in listed, false); // a janela inteira não carrega todos os logs
+  assert.equal(db.log(id), '[[1,"a"]]');
+  assert.equal(db.log('nao-existe'), null);
+});
+
+test('calibração: a janela corta por conta antes do limite e deixa conta nova de fora', () => {
+  const [busy, calm, young] = [user(), user(), user()];
+  const at = Date.now() + 500000; // mais novas que as dos outros testes, mais velhas que as da faxina
+  for (let i = 0; i < 5; i++) played(busy, 1, { at: at + 10 + i });
+  const calmRun = played(calm, 1, { at: at + 1 });
+  played(young, 1, { at: at + 20 });
+  raw.prepare('UPDATE users SET created_at = 0 WHERE id IN (?, ?)').run(busy.id, calm.id);
+  const window = db.judged(3, { perAccount: 2, createdBefore: 1 });
+  // a conta que mais enviou entra só com as duas mais novas, e não tira a outra da janela
+  assert.deepEqual(window.map((r) => [r.user_id, r.submitted_at]), [[calm.id, at + 1], [busy.id, at + 13], [busy.id, at + 14]]);
+  assert.equal(window[0].id, calmRun);
 });
 
 // A faxina mexe no banco inteiro: fica por último.
@@ -188,11 +251,28 @@ test('faxina: partida nunca enviada some depois de um dia', () => {
   assert.notEqual(row(done).log, null); // e sem keepLogs o log fica
 });
 
+test('faxina: partida recusada antes de ser refeita some depois de um dia; recusada pelo juiz fica', () => {
+  const now = Date.now();
+  const old = issue(user(), { at: now - 25 * 3600000 });
+  assert.equal(db.finishRun(old, 'rejected', null, { error: 'versão antiga' }, null), true);
+  const fresh = issue(user(), { at: now - 23 * 3600000 });
+  assert.equal(db.finishRun(fresh, 'rejected', null, { error: 'partida incompleta' }, null), true);
+  const judged = played(user(), 10, { status: 'rejected' });
+  raw.prepare('UPDATE runs SET issued_at = ? WHERE id = ?').run(now - 30 * 86400000, judged);
+
+  assert.ok(db.purge({ now }).runs >= 1);
+  assert.equal(db.run(old), null);
+  assert.equal(db.run(fresh).status, 'rejected');
+  assert.equal(db.run(judged).status, 'rejected'); // julgada tem placar e sinais: nunca some
+  assert.equal(row(judged).score, 10);
+});
+
 test('faxina: só as partidas mais novas ficam com o log', () => {
   const u = user();
   const far = Date.now() + 1000000; // mais novas que tudo o que os outros testes criaram
-  const oldest = played(u, 1, { at: far + 1, log: '[[1,"a"]]' });
-  const review = played(u, 2, { at: far + 2, status: 'review', log: '[[1,"b"]]' });
+  const reported = { hard: [], soft: [], metrics: { ritmoCps: 4 }, client: { veredito: 'human', sinais: [], metricas: { x: 1 } } };
+  const oldest = played(u, 1, { at: far + 1, log: '[[1,"a"]]', flags: reported });
+  const review = played(u, 2, { at: far + 2, status: 'review', log: '[[1,"b"]]', flags: reported });
   const second = played(u, 3, { at: far + 3 });
   const newest = played(u, 4, { at: far + 4 });
   for (const id of [oldest, review, second, newest]) {
@@ -203,13 +283,17 @@ test('faxina: só as partidas mais novas ficam com o log', () => {
   assert.notEqual(row(oldest).log, null);
 
   const r = db.purge({ keepLogs: 2 });
-  assert.ok(r.logs >= 1);
+  assert.ok(r.logs >= 2);
   assert.equal(row(oldest).log, null);
   assert.equal(cpCount(oldest), 0);
   assert.equal(row(oldest).score, 1); // o placar e os sinais continuam
-  assert.notEqual(row(oldest).flags, null);
-  assert.equal(row(review).log, '[[1,"b"]]'); // aguardando revisão nunca perde o log
-  assert.equal(cpCount(review), 1);
+  assert.deepEqual(JSON.parse(row(oldest).flags), { hard: [], soft: [], metrics: { ritmoCps: 4 } }); // o relatório do navegador sai com o log
+  assert.deepEqual(JSON.parse(row(review).flags).client, reported.client); // menos na que aguarda revisão
+  // aguardando revisão entra na mesma conta: perde o log, mas segue na lista
+  assert.equal(row(review).log, null);
+  assert.equal(cpCount(review), 0);
+  assert.ok(db.pending().some((p) => p.id === review));
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM runs WHERE log IS NOT NULL').get().n, 2);
   assert.notEqual(row(second).log, null);
   assert.notEqual(row(newest).log, null);
   assert.equal(cpCount(newest), 1);

@@ -18,6 +18,9 @@ import { DECOYS, CANARY } from '../src/content.js';
 // da partida: sem ele, uma partida de meio minuto carregava 120 mil teclas.
 export const LIMITS = { maxTicks: TICK_RATE * 3600, maxLog: 120000, keysBase: 200, keysPerSecond: 30 };
 const MS = 1000 / TICK_RATE;
+// Partida com menos acertos que isto pode coincidir sem cópia (quem quase não
+// digita); a partir daqui, duas contas com a mesma impressão só copiando.
+const TWIN_MIN_HITS = 20;
 
 // A simulação anda a 60 ticks/s: `ticks` de partida não cabem em menos tempo
 // de relógio que isso (com folga para a rede e para o arredondamento).
@@ -43,6 +46,9 @@ export const DEFAULTS = {
   cpDriftSoft: 0.04, // atraso acumulado fora das pausas, sobre o tempo de jogo
   cpDriftReview: 0.08,
   cpCoverageMin: 0.5, // fatia mínima dos pontos de controle esperados
+  cpGapMax: 2.5, // maior trecho sem ponto de controle, em trechos de 10 s de jogo
+  cpStartMs: 30000, // atraso do primeiro trecho: seed recebida e jogada fora do relógio
+  cpPauseMaxMs: 120000, // soma das pausas da partida
 };
 
 function loadTuning(raw) {
@@ -89,6 +95,12 @@ export const SIGNALS = {
   cpDriftReview: { measure: 'driftShare', side: 'above', level: 'review', enough: (n) => n.spanMs >= 60000 },
   cpDriftSoft: { measure: 'driftShare', side: 'above', level: 'soft', enough: (n) => n.spanMs >= 60000 },
   cpCoverageMin: { measure: 'coverage', side: 'below', level: 'review', enough: (n) => n.expected >= 6 },
+  // loosenOnly: quem passa do limiar vai para revisão e quase nunca volta à
+  // amostra, que fica perto de zero; apertar por ela mandaria pausa curta para
+  // revisão. A calibração só afrouxa estes, como os que recusam.
+  cpGapMax: { measure: 'gapSegments', side: 'above', level: 'review', loosenOnly: true, enough: (n) => n.expected >= 3 },
+  cpStartMs: { measure: 'startLagMs', side: 'above', level: 'review', loosenOnly: true, enough: (n) => n.checkpoints >= 1 },
+  cpPauseMaxMs: { measure: 'pauseMs', side: 'above', level: 'review', loosenOnly: true, enough: () => true },
 };
 
 // O limiar `key` dispara com estas medidas (measures) e amostras (counts)?
@@ -135,12 +147,26 @@ function fingerSlip(expected, got) {
 // o que ele digitou até ali.
 export const chainHash = (prev, entries) => createHash('sha256').update(prev).update(JSON.stringify(entries)).digest('hex');
 
+// Folga do último trecho: entre o fim da partida e o envio o cliente mostra a
+// tela de fim por 1,5 s, e o envio ainda passa pela rede.
+const END_MS = 2000;
+// Quanto um trecho adiantado em relação ao anterior desconta do atraso
+// acumulado. Rede oscilando adianta e atrasa trechos por umas centenas de
+// milissegundos e se anula; acelerar o jogo de propósito num trecho fácil
+// não pode apagar a câmera lenta de outro.
+const DRIFT_FLOOR_MS = 500;
+
 // O que os pontos de controle dizem. Durante a partida o cliente manda o log
 // aos poucos e o servidor anota quando cada trecho chegou. Isso amarra a
 // partida ao relógio de verdade: jogar em câmera lenta atrasa todos os
 // trechos, e voltar atrás para refazer um pedaço muda um log já entregue.
 // Aqui só se mede; os limiares são comparados no julgamento.
-function checkpointMeasures({ log, ticks, checkpoints, issuedAt, lateMs }) {
+//
+// O que fica antes do primeiro ponto de controle e depois do último também é
+// trecho: a partida começa na emissão da seed (atraso zero) e termina no envio
+// (elapsedMs). Sem isso, o cliente escolhia o pedaço da partida que o relógio
+// via: jogava fora dele o começo (com a seed já na mão) ou o fim.
+function checkpointMeasures({ log, ticks, checkpoints, issuedAt, elapsedMs, lateMs }) {
   const hard = [];
   const n = checkpoints.length;
   const expected = Math.floor(ticks / CHECKPOINT_TICKS);
@@ -171,18 +197,45 @@ function checkpointMeasures({ log, ticks, checkpoints, issuedAt, lateMs }) {
   for (let i = 1; i < n; i++) {
     const d = lags[i] - lags[i - 1];
     if (d > lateMs) late++;
-    else drift += d;
+    else drift += Math.max(d, -DRIFT_FLOOR_MS);
   }
   const spanMs = n >= 2 ? (checkpoints[n - 1].tick - checkpoints[0].tick) * MS : 0;
   const driftShare = spanMs >= 60000 ? drift / spanMs : 0;
 
+  // 3. a partida inteira, da emissão ao envio. Cada pausa conta pelo tempo
+  //    que durou, não como um trecho a mais: duas pausas de dez minutos não
+  //    são o mesmo que duas de dois segundos.
+  const endLag = elapsedMs - ticks * MS - END_MS;
+  const points = [{ tick: 0, lag: 0 }, ...checkpoints.map((c, i) => ({ tick: c.tick, lag: lags[i] })), { tick: ticks, lag: endLag }];
+  let pauseMs = 0;
+  let gap = 0;
+  for (let i = 1; i < points.length; i++) {
+    const d = points[i].lag - points[i - 1].lag;
+    if (d > lateMs) pauseMs += d;
+    gap = Math.max(gap, points[i].tick - points[i - 1].tick);
+  }
+  // Atraso do começo só existe com ponto de controle: sem nenhum, points[1]
+  // é o fim da partida, e o atraso dele é o do envio (quadro atrasado com a
+  // aba em segundo plano na tela de fim, por exemplo). Essa espera já entra
+  // em pauseMs. Não é brecha: a partida mais curta passa de três trechos, e
+  // sem ponto de controle nenhum cpGapMax já a manda para revisão.
+  const startLagMs = n ? lags[0] : null;
+
   return {
     hard,
-    // fatia de trechos com pausa, atraso acumulado fora das pausas e fatia
-    // dos pontos de controle esperados que chegou
-    measures: { lateShare: n > 1 ? late / (n - 1) : 0, driftShare, coverage: expected ? n / expected : null },
+    // fatia de trechos com pausa, atraso acumulado fora das pausas, fatia dos
+    // pontos de controle esperados que chegou, maior trecho sem ponto de
+    // controle (em trechos esperados), atraso do primeiro trecho e soma das pausas
+    measures: { lateShare: n > 1 ? late / (n - 1) : 0, driftShare, coverage: expected ? n / expected : null, gapSegments: gap / CHECKPOINT_TICKS, startLagMs, pauseMs },
     counts: { checkpoints: n, late, spanMs, expected },
-    metrics: { pontosDeControle: `${n}/${expected}`, trechosComPausa: late, atrasoSemPausa: round(driftShare, 3) },
+    metrics: {
+      pontosDeControle: `${n}/${expected}`,
+      trechosComPausa: late,
+      atrasoSemPausa: round(driftShare, 3),
+      maiorTrechoSemControle: round(gap / CHECKPOINT_TICKS, 1),
+      atrasoInicialS: startLagMs === null ? null : round(startLagMs / 1000, 1),
+      pausaTotalS: round(pauseMs / 1000, 1),
+    },
   };
 }
 
@@ -244,6 +297,15 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   if (!consumed) return { ok: false, error: 'o log não corresponde a esta partida' };
   if (!sim.done) return { ok: false, error: 'partida incompleta' };
   const summary = sim.summary();
+
+  // Impressão da partida refeita, para achar a mesma partida em duas contas no
+  // desafio (a seed é a mesma para todos). Sai dos acertos, não dos bytes do
+  // log: tecla que o jogo ignora (na abertura, ou soltar a mira sem alvo) muda
+  // o log e não muda a partida, e mudava o hash. Cada acerto entra com o
+  // caractere e a distância em ticks até o anterior, então empurrar a cópia
+  // inteira alguns ticks para a frente também não esconde nada. Duas pessoas
+  // não acertam a mesma sequência no mesmo ritmo, tick por tick.
+  const playHash = hits.length >= TWIN_MIN_HITS ? createHash('sha256').update(JSON.stringify(hits.map((h, i) => [i ? h.tick - hits[i - 1].tick : 0, h.ch]))).digest('hex') : null;
 
   const hard = [];
   const soft = [];
@@ -310,7 +372,7 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   // Pontos de controle: o relógio de cada trecho e o log entregue aos poucos.
   let cpMetrics = {};
   if (checkpoints) {
-    const cp = checkpointMeasures({ log, ticks: summary.ticks, checkpoints, issuedAt, lateMs: tuning.cpLateMs });
+    const cp = checkpointMeasures({ log, ticks: summary.ticks, checkpoints, issuedAt, elapsedMs, lateMs: tuning.cpLateMs });
     hard.push(...cp.hard);
     Object.assign(m, cp.measures);
     Object.assign(n, cp.counts);
@@ -366,10 +428,20 @@ export function judgeRun({ mode, seed, log, ticks, elapsedMs, client, history = 
   else if (fires('cpDriftSoft')) soft.push('jogo mais lento que o relógio');
   // partida longa quase sem pontos de controle não tem como ser conferida
   if (fires('cpCoverageMin')) review.push('partida quase sem pontos de controle');
+  // trecho longo sem ponto de controle: ali dentro nada foi entregue, e dá
+  // para jogar em câmera lenta ou voltar atrás e refazer
+  if (fires('cpGapMax')) review.push('trecho longo sem ponto de controle');
+  // a seed chegou e a partida demorou a começar no relógio: pode ter sido
+  // jogada antes, fora dele, e só depois transmitida
+  if (fires('cpStartMs')) review.push('partida começou bem depois de emitida');
+  // pausa honesta e câmera lenta são iguais para o servidor; muita pausa
+  // somada passa pelo olho de quem revisa
+  if (fires('cpPauseMaxMs')) review.push('pausas somam muito tempo');
 
   return {
     ok: true,
     summary,
+    playHash,
     verdict: hard.length ? 'bot' : soft.length >= 2 || review.length ? 'suspect' : 'human',
     hard,
     soft: [...soft, ...review],

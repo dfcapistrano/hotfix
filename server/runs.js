@@ -12,10 +12,14 @@ import { SIM_VERSION, TICK_RATE } from '../src/sim.js';
 
 const STATUS = { human: 'accepted', suspect: 'review', bot: 'rejected' };
 const MODES = ['campaign', 'endless', 'daily'];
-// Logs curtos podem coincidir sem cópia (quem não digita nada manda o mesmo
-// log vazio); a partir daqui, duas pessoas baterem tecla por tecla no mesmo
-// tick só acontece copiando.
-const TWIN_MIN_KEYS = 20;
+// O juiz não separa um script que imita o ritmo de gente em tempo real, nem a
+// partida do desafio ensaiada antes (a seed do dia é pública). O que segura o
+// topo do ranking contra isso é olho humano: partida que entraria entre as
+// WATCHED_TOP primeiras de um ranking, vinda de conta com menos de
+// NEW_ACCOUNT_RUNS partidas aceitas, vai para revisão. Quem joga sempre não
+// passa por aqui, e conta criada para trapacear não chega ao topo sozinha.
+const WATCHED_TOP = 10;
+const NEW_ACCOUNT_RUNS = 10;
 // Pontos de controle: no máximo um a cada 3 s, e o bastante para uma hora de jogo.
 const CHECKPOINT = { minGapMs: 3000, max: 600, maxEntries: 5000 };
 
@@ -61,10 +65,76 @@ function cached(key, load) {
   return value;
 }
 
+// Posição de quem está logado, nas rotas de leitura. Contar quem está à
+// frente agrupa todas as partidas aceitas do modo, e o SQLite roda na mesma
+// thread que atende todo mundo: feito a cada pedido, o custo cresce com o
+// banco e com quem repete o pedido. Os melhores placares saem do banco uma vez
+// por janela do cache, para todo mundo, e a posição é procurada na lista em
+// memória. Mesma conta de db.standing: empate não fica à frente.
+function standing(userId, mode, day) {
+  const board = cached(`bests:${mode}:${day}`, () => {
+    const rows = db.bests(mode, day);
+    return { best: new Map(rows.map((r) => [r.user_id, r.score])), scores: rows.map((r) => r.score).sort((a, b) => b - a) };
+  });
+  const score = board.best.get(userId);
+  if (score === undefined) return null;
+  // primeiro placar da lista (decrescente) que não passa o dele
+  let lo = 0;
+  let hi = board.scores.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (board.scores[mid] > score) lo = mid + 1;
+    else hi = mid;
+  }
+  return { position: lo + 1, score };
+}
+
 function requireUser(req) {
   const user = currentUser(req);
   if (!user) throw new HttpError(401, 'entre com o GitHub para disputar o ranking global');
   return user;
+}
+
+// A partida da conta, ainda aberta. Vem antes de ler o corpo: sem isso
+// qualquer id servia para mandar 1,5 MB, e o servidor guardava tudo antes de
+// descobrir que a partida não existia.
+function openRun(user, id) {
+  const run = db.run(id);
+  if (!run || run.user_id !== user.id) throw new HttpError(404, 'partida não encontrada');
+  if (run.status !== 'issued') throw new HttpError(409, 'partida já encerrada');
+  return run;
+}
+
+// Corpos sendo lidos por conta. O cliente oficial tem no máximo dois ao mesmo
+// tempo (um ponto de controle e o envio final); mais que isso é alguém
+// segurando conexões para encher a memória do servidor.
+const READING_PER_USER = 2;
+const reading = new Map();
+async function readBody(req, user, limit) {
+  const n = reading.get(user.id) || 0;
+  if (n >= READING_PER_USER) throw new HttpError(429, 'há outro envio desta conta em andamento');
+  reading.set(user.id, n + 1);
+  try {
+    return await readJson(req, limit);
+  } finally {
+    const left = reading.get(user.id) - 1;
+    if (left > 0) reading.set(user.id, left);
+    else reading.delete(user.id);
+  }
+}
+
+// Teto do corpo do envio final: o maior log que cabe no tempo de relógio
+// desde a emissão (o teto de teclas por duração de judge.js, com a folga de
+// tooFast), a ENTRY_BYTES por entrada, mais o relatório do navegador. Como
+// cada conta tem uma partida aberta por vez (emitir outra abandona a
+// anterior), o que uma conta consegue pôr na memória depende do tempo que
+// ela passou jogando.
+const ENTRY_BYTES = 24; // [216000,"\u001b"], tem 18
+const REPORT_BYTES = 32_000;
+function submitLimit(run, now) {
+  const seconds = ((now - run.issued_at) / 1000) * 1.05 + 5;
+  const entries = Math.min(LIMITS.maxLog, LIMITS.keysBase + seconds * LIMITS.keysPerSecond);
+  return Math.min(1_500_000, Math.ceil(entries * ENTRY_BYTES + REPORT_BYTES));
 }
 
 export async function issueRun(req, res) {
@@ -85,10 +155,8 @@ export async function issueRun(req, res) {
 // aqui; a conferência é no envio final, contra o log inteiro.
 export async function checkpointRun(req, res, id) {
   const user = requireUser(req);
-  const body = await readJson(req, 300_000);
-  const run = db.run(id);
-  if (!run || run.user_id !== user.id) throw new HttpError(404, 'partida não encontrada');
-  if (run.status !== 'issued') throw new HttpError(409, 'partida já encerrada');
+  const run = openRun(user, id);
+  const body = await readBody(req, user, CHECKPOINT.maxEntries * ENTRY_BYTES + 1000);
 
   const now = Date.now();
   const last = db.lastCheckpoint(id);
@@ -116,10 +184,11 @@ export async function checkpointRun(req, res, id) {
 
 export async function submitRun(req, res, id) {
   const user = requireUser(req);
-  const body = await readJson(req);
-  const run = db.run(id);
-  if (!run || run.user_id !== user.id) throw new HttpError(404, 'partida não encontrada');
-  if (run.status !== 'issued') throw new HttpError(409, 'partida já encerrada');
+  const run = openRun(user, id);
+  // A hora do envio é a do pedido, não a do fim da leitura: o tempo de subir
+  // um log grande numa conexão lenta não conta como tempo de jogo nem de pausa.
+  const sentAt = Date.now();
+  const body = await readBody(req, user, submitLimit(run, sentAt));
 
   // Aba aberta desde antes de uma atualização: o log foi jogado com outras
   // regras e não bate com a simulação daqui.
@@ -132,7 +201,7 @@ export async function submitRun(req, res, id) {
   // no relógio é recusado sem simulação e sem log guardado. Junto com o teto
   // de teclas por duração (judge.js), isso amarra o que cada conta consegue
   // gravar no banco ao tempo de relógio que ela gasta.
-  const elapsedMs = Date.now() - run.issued_at;
+  const elapsedMs = sentAt - run.issued_at;
   if (Number.isInteger(body.ticks) && tooFast(body.ticks, elapsedMs)) {
     db.finishRun(id, 'rejected', null, { error: 'partida mais rápida que o relógio' }, null);
     return json(res, 200, { status: 'rejected', reason: 'partida mais rápida que o relógio' });
@@ -151,13 +220,20 @@ export async function submitRun(req, res, id) {
   const log = JSON.stringify(body.log);
   const logHash = createHash('sha256').update(log).digest('hex');
   // No desafio a seed é a mesma para todos, então o log de um jogador serve
-  // na conta de outro. Log repetido não é recusado na hora: vai para revisão.
-  const twin = run.day && body.log.length >= TWIN_MIN_KEYS ? db.twin(run.day, logHash, user.id) : null;
+  // na conta de outro. Partida repetida não é recusada na hora: vai para revisão.
+  const twin = run.day && verdict.playHash ? db.twin(run.day, verdict.playHash, user.id) : null;
   if (twin) {
-    flags.soft = [...flags.soft, `log idêntico ao de @${twin}`];
+    flags.soft = [...flags.soft, `partida idêntica à de @${twin}`];
     if (status === 'accepted') status = 'review';
   }
-  if (!db.finishRun(id, status, verdict.summary, flags, log, logHash, SIM_VERSION)) throw new HttpError(409, 'partida já encerrada');
+  if (status === 'accepted' && db.acceptedCount(user.id) < NEW_ACCOUNT_RUNS) {
+    const position = db.wouldRank(user.id, run.mode, run.day, verdict.summary.score);
+    if (position !== null && position <= WATCHED_TOP) {
+      flags.soft = [...flags.soft, `conta nova entrando no top ${WATCHED_TOP}`];
+      status = 'review';
+    }
+  }
+  if (!db.finishRun(id, status, verdict.summary, flags, log, logHash, SIM_VERSION, verdict.playHash, sentAt)) throw new HttpError(409, 'partida já encerrada');
   // Quem acabou de entrar no ranking tem de se ver nele no pedido seguinte.
   if (status === 'accepted') cache.clear();
   json(res, 200, {
@@ -178,7 +254,7 @@ export function daily(req, res) {
     seed: dailySeed(day),
     resetsIn: msToReset(now),
     players: cached(`players:${day}`, () => db.players('daily', day)),
-    you: user ? db.standing(user.id, 'daily', day) : null,
+    you: user ? standing(user.id, 'daily', day) : null,
   });
 }
 
@@ -190,6 +266,6 @@ export function leaderboard(req, res, query) {
     mode,
     day,
     rows: cached(`top:${mode}:${day}`, () => db.top(mode, day).map((r) => ({ handle: r.handle, name: r.name, score: r.score, wpm: r.wpm, stage: r.stage, won: !!r.won }))),
-    you: user ? db.standing(user.id, mode, day) : null,
+    you: user ? standing(user.id, mode, day) : null,
   });
 }

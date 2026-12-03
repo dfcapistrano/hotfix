@@ -26,7 +26,7 @@ O servidor escuta na porta **5173** por padrão (`PORT` em `server/util.js`). Ab
 | `npm test` | Roda os testes (`test/*.test.js`) |
 | `npm run review` | Lista as partidas em revisão |
 | `npm run review metricas [n]` | Métricas das últimas n partidas (padrão **30**) |
-| `npm run review calibrar [n]` | Julga de novo as últimas n partidas já julgadas (padrão **2000**) da versão atual da simulação e imprime a linha `JUDGE_TUNING` |
+| `npm run review calibrar [n]` | Julga de novo as últimas n partidas já julgadas (padrão **2000**; até **20** por conta, só de contas com **7** dias ou mais) da versão atual da simulação e imprime a linha `JUDGE_TUNING` |
 | `npm run review aceitar <id>` | Libera a partida no ranking |
 | `npm run review recusar <id>` | Tira a partida do ranking |
 
@@ -98,7 +98,7 @@ Rotas em `server/index.js`:
 | `GET` | `/api/auth/github/login` | Começa o OAuth do GitHub |
 | `GET` | `/api/auth/github/callback` | Termina o OAuth |
 | `POST` | `/api/auth/dev` | Login de teste |
-| `POST` | `/api/auth/logout` | Encerra a sessão |
+| `POST` | `/api/auth/logout` | Encerra as sessões da conta em todos os aparelhos |
 | `GET` | `/api/leaderboard` | Ranking (`?mode=campaign\|endless\|daily`) |
 | `GET` | `/api/daily` | Seed, virada e placar do desafio de hoje |
 | `POST` | `/api/runs` | Emite partida (seed). Modos: `campaign`, `endless`, `daily` |
@@ -111,8 +111,12 @@ Arquivos públicos: `/`, `/index.html`, `/styles.css`, `/src/*.js` e os ícones 
 
 - O envio é recusado antes de a partida ser refeita, e sem guardar o log, se os ticks informados não cabem no tempo de relógio desde a emissão (`tooFast` em `server/judge.js`).
 - O log aceita no máximo **200** teclas mais **30** por segundo de partida (`LIMITS` em `server/judge.js`).
-- Ao subir e de hora em hora (`db.purge` em `server/db.js`): partidas emitidas e nunca enviadas há mais de **24 h** são removidas, e só as `LOG_KEEP` partidas mais novas ficam com o log de teclas. Placar e sinais continuam; partida aguardando revisão nunca perde o log.
-- As linhas do ranking e o número de jogadores do dia ficam **5 s** em cache na memória (`server/runs.js`).
+- O corpo do envio e do ponto de controle só é lido depois de conferir que a partida é da conta e está aberta. O teto do envio é o maior log que cabe no tempo desde a emissão (até **1,5 MB**), cada conta lê no máximo **2** corpos ao mesmo tempo, e pedido que não chega inteiro em **30 s** é cortado (`server/runs.js`, `server/index.js`).
+- Sair encerra as sessões da conta em todos os aparelhos: o cookie leva a geração das sessões (`users.session_gen`), e sair a incrementa (`server/auth.js`).
+- Partida que entraria no top **10** de um ranking, vinda de conta com menos de **10** partidas aceitas, vai para revisão (`server/runs.js`). No desafio, a mesma partida (refeita, acerto por acerto) em duas contas também vai.
+- Ao subir e de hora em hora (`db.purge` em `server/db.js`): partidas sem placar emitidas há mais de **24 h** (nunca enviadas, ou recusadas antes de ser refeitas) são removidas, e só as `LOG_KEEP` partidas mais novas ficam com o log de teclas, inclusive as que aguardam revisão. Placar e sinais continuam; o relatório do navegador sai junto com o log, menos nas que aguardam revisão.
+- A lista de revisão (`npm run review`, `db.pending` em `server/db.js`) mostra no máximo **5** partidas por conta, as de maior placar; as outras continuam aguardando e aparecem quando essas forem decididas.
+- As linhas do ranking, o número de jogadores do dia e o melhor placar de cada jogador (de onde sai a posição de quem está logado) ficam **5 s** em cache na memória (`server/runs.js`).
 
 ## Testes
 

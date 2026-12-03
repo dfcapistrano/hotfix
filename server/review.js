@@ -5,7 +5,7 @@
 //   node server/review.js aceitar <id>   libera no ranking
 //   node server/review.js recusar <id>   tira do ranking
 import { db } from './db.js';
-import { calibrate, report } from './calibrate.js';
+import { MIN_ACCOUNT_DAYS, WINDOW_PER_ACCOUNT, calibrate, report } from './calibrate.js';
 import { simMode } from '../src/daily.js';
 import { SIM_VERSION } from '../src/sim.js';
 
@@ -19,6 +19,7 @@ if (!action) {
     console.log(`  sinais: ${[...(flags.hard || []), ...(flags.soft || [])].join('; ')}`);
     console.log(`  métricas: ${JSON.stringify(flags.metrics || {})}`);
     if (flags.client) console.log(`  navegador: ${JSON.stringify(flags.client)}`);
+    if (r.more) console.log(`  e mais ${r.more} de @${r.handle} aguardando revisão: aparecem quando estas forem decididas`);
   }
 } else if (action === 'metricas') {
   for (const r of db.recent(Number(id) || 30)) {
@@ -29,15 +30,24 @@ if (!action) {
   }
 } else if (action === 'calibrar') {
   // Só a versão atual da simulação refaz o log; as outras ficam de fora.
-  const rows = db.judged(Number(id) || 2000).filter((r) => r.sim === SIM_VERSION);
+  const window = { perAccount: WINDOW_PER_ACCOUNT, createdBefore: Date.now() - MIN_ACCOUNT_DAYS * 86400000 };
+  const rows = db.judged(Number(id) || 2000, window).filter((r) => r.sim === SIM_VERSION);
+  // O log e os pontos de controle saem do banco só na hora de julgar cada
+  // partida, e ficam para trás assim que ela é julgada. O tamanho do log é
+  // quem joga que escolhe: os da janela inteira lidos de uma vez passam da
+  // memória do contêiner, e a calibração morre antes de terminar.
   const runs = rows.map((r) => ({
     userId: r.user_id,
     mode: simMode(r.mode),
     seed: r.seed,
-    log: JSON.parse(r.log),
+    get log() {
+      return JSON.parse(db.log(r.id));
+    },
     ticks: r.ticks,
     elapsedMs: r.submitted_at - r.issued_at,
-    checkpoints: db.checkpoints(r.id),
+    get checkpoints() {
+      return db.checkpoints(r.id);
+    },
     issuedAt: r.issued_at,
     status: r.status,
     reviewed: r.reviewed_at !== null,

@@ -74,16 +74,35 @@ export function redirect(res, url) {
 
 export async function readJson(req, limit = 1_500_000) {
   if (!/^application\/json/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'envie JSON');
+  // O tamanho declarado só serve para recusar cedo: reservar memória por ele
+  // deixaria quem declara 1,5 MB e não manda nada segurar 1,5 MB de graça.
+  if (Number(req.headers['content-length']) > limit) throw new HttpError(413, 'corpo grande demais');
+  // Os pedaços são copiados para um buffer só, que dobra quando enche: a
+  // memória acompanha os bytes recebidos. Guardar cada pedaço custava um
+  // objeto por pedaço, e um corpo mandado de 1 em 1 byte ocupava muitas vezes
+  // o próprio tamanho.
+  let buf = Buffer.allocUnsafe(Math.min(limit, 16384));
   let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw new HttpError(413, 'corpo grande demais');
-    chunks.push(chunk);
+  try {
+    for await (const chunk of req) {
+      if (size + chunk.length > limit) throw new HttpError(413, 'corpo grande demais');
+      if (size + chunk.length > buf.length) {
+        const next = Buffer.allocUnsafe(Math.min(limit, Math.max(buf.length * 2, size + chunk.length)));
+        buf.copy(next, 0, 0, size);
+        buf = next;
+      }
+      chunk.copy(buf, size);
+      size += chunk.length;
+    }
+  } catch (err) {
+    // Conexão que caiu ou estourou o prazo no meio do corpo: é o pedido que
+    // está incompleto, não um erro do servidor para ir ao log.
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, 'pedido interrompido');
   }
   let data;
   try {
-    data = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    data = JSON.parse(buf.toString('utf8', 0, size) || '{}');
   } catch {
     throw new HttpError(400, 'JSON inválido');
   }

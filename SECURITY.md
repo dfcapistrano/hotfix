@@ -28,6 +28,7 @@ O projeto é mantido por uma pessoa, então a resposta pode levar alguns dias. N
 - **A detecção no navegador não é barreira.** Quem controla o navegador apaga o relatório de `src/anticheat.js`; isso está escrito no próprio arquivo. O que decide é o servidor, que refaz a partida e julga o log. Um relato só interessa se o servidor aceitar a partida.
 - **Os limiares do repositório são os padrões.** Em produção eles podem ser trocados por configuração que não está aqui, então um bot calibrado pelo código pode ser recusado no site. Se for relatar algo que passa em produção, basta uma partida.
 - As iscas (`CANARY`, `DECOYS`, os textos invisíveis da página) são públicas de propósito.
+- **O juiz mede o log, não quem digitou.** Um script que imita o ritmo de gente em tempo real, ou uma partida do desafio ensaiada antes (a seed do dia é pública), não se distingue só pelo log. Por isso o placar de conta nova que entraria no topo passa por revisão manual, e pausa longa ou trecho sem ponto de controle também. Relato que contorne essas barreiras interessa.
 
 ## Como testar sem prejudicar ninguém
 

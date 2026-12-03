@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { DEFAULTS, LIMITS, SIGNALS, chainHash, judgeRun, shapeError, signalFires, tooFast } from '../server/judge.js';
 import { calibrate, report } from '../server/calibrate.js';
 import { CANARY, DECOYS } from '../src/content.js';
-import { TICK_RATE } from '../src/sim.js';
+import { CHECKPOINT_TICKS, TICK_RATE } from '../src/sim.js';
 import { checkpoints, idle, metronome, paster, sent, typesOnce, typist } from './helpers.js';
 
 const MS = 1000 / TICK_RATE;
@@ -189,6 +189,88 @@ test('partida longa quase sem pontos de controle vai para revisão', () => {
   assert.ok(v.soft.includes('partida quase sem pontos de controle'));
 });
 
+test('metade final da partida sem pontos de controle vai para revisão', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  const cps = checkpoints(sent(sim), 0);
+  // exatamente metade dos esperados: a cobertura por contagem ainda passa
+  const half = cps.slice(0, Math.ceil(cps.length / 2));
+  const v = judge(sim, { checkpoints: half });
+  assert.ok(!v.soft.includes('partida quase sem pontos de controle'));
+  assert.ok(v.soft.includes('trecho longo sem ponto de controle'), v.soft.join('; '));
+  assert.equal(v.verdict, 'suspect');
+});
+
+// Os pontos de controle de um cliente que só mandou os de índice `keep(i)`:
+// o hash encadeado é refeito, como o servidor o teria calculado.
+function only(run, keep) {
+  let hash = '';
+  let pos = 0;
+  return checkpoints(run, 0)
+    .filter((_, i) => keep(i))
+    .map((c) => {
+      hash = chainHash(hash, run.log.slice(pos, c.count));
+      pos = c.count;
+      return { ...c, hash };
+    });
+}
+
+test('trecho longo sem ponto de controle no meio vai para revisão', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  const v = judge(sim, { checkpoints: only(sent(sim), (i) => i < 2 || i >= 5) });
+  assert.ok(v.soft.includes('trecho longo sem ponto de controle'), v.soft.join('; '));
+  assert.equal(v.verdict, 'suspect');
+  // um ponto de controle perdido na rede (trecho de 20 s) não basta
+  const lost = judge(sim, { checkpoints: only(sent(sim), (i) => i !== 3) });
+  assert.equal(lost.verdict, 'human', [...lost.hard, ...lost.soft].join('; '));
+});
+
+test('partida jogada antes de começar no relógio vai para revisão', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  // a seed chegou e o log só começou a ser transmitido 10 min depois, em ritmo de jogo
+  const late = checkpoints(sent(sim), 0, () => 600000);
+  const v = judge(sim, { checkpoints: late, elapsedMs: sim.tick * MS + 603000 });
+  assert.ok(v.soft.includes('partida começou bem depois de emitida'), v.soft.join('; '));
+  assert.equal(v.verdict, 'suspect');
+});
+
+test('envio atrasado de partida sem ponto de controle não conta como começo atrasado', () => {
+  // envio saindo 40 s depois do fim, sem nenhum ponto de controle
+  const sim = typist({ seed: 11, player: 2 });
+  const v = judge(sim, { checkpoints: [], elapsedMs: sim.tick * MS + 40000 });
+  assert.equal(v.measures.startLagMs, null);
+  assert.ok(!v.soft.includes('partida começou bem depois de emitida'), v.soft.join('; '));
+  // segurar os pontos de controle não escapa: a partida mais curta passa de
+  // três trechos, e o trecho sem ponto de controle já manda para revisão
+  assert.ok(idle().tick >= 3 * CHECKPOINT_TICKS);
+  assert.ok(v.soft.includes('trecho longo sem ponto de controle'), v.soft.join('; '));
+});
+
+test('duas pausas longas somando mais de 2 min vão para revisão', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  // duas pausas de 70 s: só dois trechos atrasados, abaixo do mínimo dos sinais por contagem
+  const lag = (k) => 50 + (k >= 3 ? 70000 : 0) + (k >= 6 ? 70000 : 0);
+  const v = judge(sim, { checkpoints: checkpoints(sent(sim), 0, lag), elapsedMs: sim.tick * MS + 143000 });
+  assert.ok(v.soft.includes('pausas somam muito tempo'), v.soft.join('; '));
+  assert.equal(v.verdict, 'suspect');
+  // uma pausa de 30 s continua livre
+  const short = (k) => 50 + (k >= 3 ? 30000 : 0);
+  const ok = judge(sim, { checkpoints: checkpoints(sent(sim), 0, short), elapsedMs: sim.tick * MS + 33000 });
+  assert.equal(ok.verdict, 'human', [...ok.hard, ...ok.soft].join('; '));
+});
+
+test('pausa depois do último ponto de controle também conta', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  const v = judge(sim, { checkpoints: checkpoints(sent(sim), 0), elapsedMs: sim.tick * MS + 180000 });
+  assert.ok(v.soft.includes('pausas somam muito tempo'), v.soft.join('; '));
+});
+
+test('acelerar um trecho não apaga a câmera lenta de outro', () => {
+  const sim = typist({ seed: 11, player: 2 });
+  // trechos alternando 1,4 s mais lentos e 1,4 s mais rápidos: a soma dá zero
+  const v = judge(sim, { checkpoints: checkpoints(sent(sim), 0, (k) => 50 + (k % 2) * 1400) });
+  assert.ok(v.soft.includes('jogo mais lento que o relógio'), v.soft.join('; '));
+});
+
 test('hash encadeado: depende da ordem e do que veio antes', () => {
   const a = [[1, 'a']];
   const b = [[2, 'b']];
@@ -251,6 +333,16 @@ test('calibração: com pouca partida não sugere nada', () => {
   assert.ok(report(c).includes('Nada a trocar com a amostra de hoje.'));
 });
 
+test('calibração: partida quase sem tecla fica fora da amostra', () => {
+  // 6 contas deixando a prod cair sem digitar: pico de velocidade 0 em todas
+  const runs = [];
+  for (let user = 1; user <= 6; user++) for (let g = 0; g < 6; g++) runs.push(asRun(idle({ seed: user * 100 + g }), user));
+  const c = calibrate(runs, DEFAULTS);
+  assert.equal(c.people, 36);
+  assert.equal(c.rows.find((r) => r.key === 'peakSoft').n, 0);
+  assert.deepEqual(c.suggested, {});
+});
+
 test('calibração: limiar que recusa nunca é apertado', () => {
   // 6 contas, 6 partidas cada, todas aceitas
   const runs = [];
@@ -263,6 +355,8 @@ test('calibração: limiar que recusa nunca é apertado', () => {
     if (row.suggestion === null) continue;
     withSuggestion++;
     if (row.level === 'hard') assert.ok(side(row, row.suggestion), `${row.key}: ${row.current} -> ${row.suggestion}`);
+    // com só 6 contas, nenhuma borda de limiar que recusa tem as 10 que ele pede
+    if (row.level === 'hard') assert.equal(row.suggestion, row.current, row.key);
     if (row.loosens) assert.ok(row.edgeAccounts.length >= 3, row.key);
   }
   assert.ok(withSuggestion > 0, 'a amostra tinha de bastar para alguma sugestão');

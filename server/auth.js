@@ -20,14 +20,21 @@ const DEV_LOGIN = /^[A-Za-z0-9_-]{1,39}$/;
 // por HOTFIX_DEV_LOGIN=1; 'off' = sem login (o jogo segue com ranking local).
 export const loginMode = CLIENT_ID && CLIENT_SECRET ? 'github' : !PROD && process.env.HOTFIX_DEV_LOGIN === '1' ? 'dev' : 'off';
 
+// O cookie é assinado e não fica guardado no servidor; o que o servidor
+// guarda é a geração das sessões de cada conta (users.session_gen). Cookie de
+// geração antiga não vale mais: é assim que sair encerra as sessões de verdade,
+// e não só apaga o cookie deste navegador. Cookie de antes de existir a
+// geração conta como a geração 0 e cai no primeiro "Sair" da conta.
 export function currentUser(req) {
   const session = unsign('session', cookies(req).hotfix_session);
-  return Number.isInteger(session?.uid) ? db.userById(session.uid) : null;
+  if (!Number.isInteger(session?.uid)) return null;
+  const user = db.userById(session.uid);
+  return user && (session.gen ?? 0) === user.session_gen ? user : null;
 }
 
 function openSession(res, user) {
   const age = SESSION_DAYS * 86400;
-  setCookie(res, 'hotfix_session', sign('session', { uid: user.id }, age), age);
+  setCookie(res, 'hotfix_session', sign('session', { uid: user.id, gen: user.session_gen }, age), age);
 }
 
 export function startLogin(req, res) {
@@ -89,14 +96,19 @@ export async function finishLogin(req, res, query) {
 
 export async function devLogin(req, res) {
   if (loginMode !== 'dev') throw new HttpError(404, 'login de teste desligado');
-  const body = await readJson(req);
+  const body = await readJson(req, 1000);
   const handle = DEV_LOGIN.test(body.handle || '') ? body.handle : 'teste';
   const user = db.upsertUser({ externalId: `dev:${handle.toLowerCase()}`, handle, name: handle });
   openSession(res, user);
   json(res, 200, { user: { handle: user.handle, name: user.name } });
 }
 
+// Sair encerra as sessões da conta em todos os aparelhos. Só apagar o cookie
+// deixava uma cópia dele (de um computador compartilhado, por exemplo)
+// valendo pelos 30 dias inteiros.
 export function logout(req, res) {
+  const user = currentUser(req);
+  if (user) db.endSessions(user.id);
   setCookie(res, 'hotfix_session', '', 0);
   json(res, 200, { ok: true });
 }

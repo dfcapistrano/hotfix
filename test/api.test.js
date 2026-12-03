@@ -4,6 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
@@ -11,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { SIM_VERSION, TICK_RATE } from '../src/sim.js';
+import { RELEASE, SIM_VERSION, TICK_RATE } from '../src/sim.js';
 import { dayKey } from '../src/daily.js';
 import { checkpoints, idle, metronome, sent, typist } from './helpers.js';
 
@@ -98,22 +99,38 @@ async function login(handle) {
   return res.headers['set-cookie'][0].split(';')[0];
 }
 const row = (id) => raw.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+// Conta com partidas aceitas antigas, de um modo que nenhum ranking lê: ela
+// não é conta nova, e placar alto dela entra direto no ranking (runs.js).
+async function veteran(handle) {
+  const cookie = await login(handle);
+  const { id } = raw.prepare('SELECT id FROM users WHERE handle = ?').get(handle);
+  const insert = raw.prepare(`INSERT INTO runs (id, user_id, mode, seed, issued_at, status, score, submitted_at, flags) VALUES (?, ?, 'antiga', 1, 0, 'accepted', 0, 0, '{"metrics":{"teclas":300}}')`);
+  for (let i = 0; i < 10; i++) insert.run(randomUUID(), id);
+  return cookie;
+}
+// Um valor assinado com o segredo do servidor de teste, como util.js assina.
+function sign(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${body}.${createHmac('sha256', 'segredo-de-teste').update(body).digest('base64url')}`;
+}
 
 // Emite uma partida e a deixa pronta para o envio: o relógio do servidor é
 // adiantado até depois do fim dela e os pontos de controle chegam em ordem.
+// A hora em que cada um chegou é reescrita como a de um jogo em tempo real:
+// 300 ms depois do tick dele, e o envio 2,5 s depois do fim.
 // `play(seed)` devolve a partida jogada; `tamper` mexe no envio final.
 async function playRanked(cookie, mode, play, { withCheckpoints = true, client, tamper = (x) => x } = {}) {
   const issued = await post('/api/runs', { mode }, cookie);
   assert.equal(issued.status, 201);
   const run = issued.json;
   const game = sent(play(run.seed));
-  raw.prepare('UPDATE runs SET issued_at = ? WHERE id = ?').run(Math.round(Date.now() - game.ticks * MS - 20000), run.id);
+  const issuedAt = Math.round(Date.now() - game.ticks * MS - 2500);
+  raw.prepare('UPDATE runs SET issued_at = ? WHERE id = ?').run(issuedAt, run.id);
   if (withCheckpoints) {
     for (const c of checkpoints(game)) {
       const res = await post(`/api/runs/${run.id}/checkpoint`, { from: c.from, tick: c.tick, entries: c.entries }, cookie);
       assert.deepEqual([res.status, res.json], [200, { count: c.count }]);
-      // o servidor aceita um ponto de controle a cada 3 s: o anterior "envelhece"
-      raw.prepare('UPDATE checkpoints SET at = at - 5000 WHERE run_id = ?').run(run.id);
+      raw.prepare('UPDATE checkpoints SET at = ? WHERE run_id = ? AND tick = ?').run(Math.round(issuedAt + c.tick * MS + 300), run.id, c.tick);
     }
   }
   const res = await post(`/api/runs/${run.id}`, tamper({ log: game.log, ticks: game.ticks, sim: SIM_VERSION, client }), cookie);
@@ -164,6 +181,36 @@ test('método errado e caminho inválido não viram erro interno', async () => {
 });
 
 // ---------- conta ----------
+
+test('sair encerra as sessões da conta, não só o cookie deste navegador', async () => {
+  // dois aparelhos da mesma conta, e uma cópia do cookie do primeiro
+  const phone = await login('bia');
+  const laptop = await login('bia');
+  const copy = phone;
+  assert.equal((await get('/api/me', { cookie: copy })).json.user.handle, 'bia');
+  // sair no laptop derruba as sessões abertas antes, inclusive a cópia
+  assert.equal((await post('/api/auth/logout', {}, laptop)).status, 200);
+  for (const cookie of [phone, laptop, copy]) {
+    assert.equal((await get('/api/me', { cookie })).json.user, null);
+    assert.equal((await post('/api/runs', { mode: 'endless' }, cookie)).status, 401);
+  }
+  // entrar de novo abre uma sessão nova, que vale
+  const again = await login('bia');
+  assert.equal((await get('/api/me', { cookie: again })).json.user.handle, 'bia');
+  // e sair sem sessão válida não derruba a de ninguém
+  assert.equal((await post('/api/auth/logout', {}, copy)).status, 200);
+  assert.equal((await get('/api/me', { cookie: again })).json.user.handle, 'bia');
+});
+
+test('cookie de antes da geração de sessão vale até o primeiro sair', async () => {
+  const fresh = await login('caio');
+  const uid = raw.prepare("SELECT id FROM users WHERE x_id = 'dev:caio'").get().id;
+  // assinado como o servidor assinava antes: sem gen
+  const legacy = `hotfix_session=${sign({ uid, typ: 'session', exp: Date.now() + 60000 })}`;
+  assert.equal((await get('/api/me', { cookie: legacy })).json.user.handle, 'caio');
+  await post('/api/auth/logout', {}, fresh);
+  assert.equal((await get('/api/me', { cookie: legacy })).json.user, null);
+});
 
 test('login de teste, sessão e saída', async () => {
   assert.deepEqual((await get('/api/me')).json, { user: null, login: 'dev' });
@@ -219,7 +266,7 @@ test('uma partida nova por conta a cada 1,5 s', async () => {
 // ---------- partida que vale ----------
 
 test('desafio do dia: partida honesta entra no ranking', async () => {
-  const cookie = await login('honesta');
+  const cookie = await veteran('honesta');
   const day = dayKey();
   assert.equal((await get('/api/daily')).json.seed, DAILY_SEED);
   const { run, game, res } = await playRanked(cookie, 'daily', dailyTypist);
@@ -246,7 +293,7 @@ test('desafio do dia: partida honesta entra no ranking', async () => {
 });
 
 test('o placar enviado pelo cliente não conta', async () => {
-  const cookie = await login('mentiroso');
+  const cookie = await veteran('mentiroso');
   const { res } = await playRanked(cookie, 'endless', (seed) => idle({ seed }), { tamper: (body) => ({ ...body, score: 999999999, summary: { score: 999999999 } }) });
   assert.equal(res.json.status, 'accepted');
   assert.ok(res.json.score < 1000);
@@ -254,12 +301,25 @@ test('o placar enviado pelo cliente não conta', async () => {
 });
 
 test('o mesmo log do desafio em outra conta vai para revisão', async () => {
-  const cookie = await login('copia');
+  const cookie = await veteran('copia');
   const { run, res } = await playRanked(cookie, 'daily', dailyTypist);
   assert.equal(res.json.status, 'review');
   assert.equal(res.json.position, null);
-  assert.ok(JSON.parse(row(run.id).flags).soft.includes('log idêntico ao de @honesta'));
+  assert.ok(JSON.parse(row(run.id).flags).soft.includes('partida idêntica à de @honesta'));
   assert.deepEqual((await get('/api/leaderboard?mode=daily')).json.rows.map((r) => r.handle), ['honesta']);
+});
+
+test('cópia do desafio com uma tecla que o jogo ignora também vai para revisão', async () => {
+  // soltar a mira durante a abertura: o log muda, a partida não
+  const padded = () => {
+    const sim = dailyTypist();
+    sim.log.unshift([0, RELEASE]);
+    return sim;
+  };
+  const { run, res } = await playRanked(await veteran('copia-disfarcada'), 'daily', padded);
+  assert.equal(res.json.status, 'review');
+  assert.equal(res.json.score, dailyTypist().summary().score);
+  assert.ok(JSON.parse(row(run.id).flags).soft.includes('partida idêntica à de @honesta'));
 });
 
 test('envio repetido, partida de outra conta e partida que não existe', async () => {
@@ -271,6 +331,29 @@ test('envio repetido, partida de outra conta e partida que não existe', async (
   assert.equal((await post(`/api/runs/${run.id}`, body, await login('intruso'))).status, 404);
   assert.equal((await post('/api/runs/00000000-0000-0000-0000-000000000000', body, cookie)).status, 404);
   assert.equal((await post('/api/runs/nao-e-um-id', body, cookie)).status, 404);
+});
+
+test('posição de quem está logado: só placar aceito maior fica à frente', async () => {
+  const cookies = {};
+  for (const handle of ['lider', 'empate', 'terceiro', 'quarto']) cookies[handle] = await login(handle);
+  const put = (handle, score, status = 'accepted') => {
+    const { id } = raw.prepare('SELECT id FROM users WHERE handle = ?').get(handle);
+    raw.prepare("INSERT INTO runs (id, user_id, mode, seed, issued_at, status, score, submitted_at) VALUES (?, ?, 'endless', 1, ?, ?, ?, ?)").run(randomUUID(), id, Date.now(), status, score, Date.now());
+  };
+  put('lider', 900000);
+  put('empate', 900000);
+  put('terceiro', 850000);
+  put('terceiro', 990000, 'review'); // em revisão não conta
+  put('quarto', 800000);
+  put('quarto', 100);
+  put('quarto', 999999, 'rejected');
+  // partida aceita esvazia o cache: as linhas acima já valem no pedido seguinte
+  assert.equal((await playRanked(await veteran('gatilho'), 'endless', (seed) => idle({ seed }))).res.json.status, 'accepted');
+  const you = async (handle) => (await get('/api/leaderboard?mode=endless', { cookie: cookies[handle] })).json.you;
+  assert.deepEqual(await you('lider'), { position: 1, score: 900000 });
+  assert.deepEqual(await you('empate'), { position: 1, score: 900000 });
+  assert.deepEqual(await you('terceiro'), { position: 3, score: 850000 });
+  assert.deepEqual(await you('quarto'), { position: 4, score: 800000 });
 });
 
 // ---------- partida que não vale ----------
@@ -316,7 +399,38 @@ test('envio antes de o relógio permitir é recusado sem guardar o log', async (
   assert.equal(row(run.id).score, null);
 });
 
-test('log gigante numa partida curta é recusado sem guardar o log', async () => {
+test('corpo para partida que não existe é recusado antes de ser lido', async () => {
+  const cookie = await login('sem-partida');
+  const res = await post(`/api/runs/${randomUUID()}`, { log: Array.from({ length: 50000 }, () => [1, 'a']), ticks: 600, sim: SIM_VERSION }, cookie);
+  assert.deepEqual([res.status, res.json], [404, { error: 'partida não encontrada' }]);
+});
+
+test('cada conta lê no máximo dois corpos ao mesmo tempo', async () => {
+  const cookie = await login('fila');
+  const { id } = (await post('/api/runs', { mode: 'endless' }, cookie)).json;
+  // dois pedidos que mandam só o começo do corpo e ficam esperando
+  const hold = () => {
+    const req = request({ host: '127.0.0.1', port: server.port, method: 'POST', path: `/api/runs/${id}/checkpoint`, headers: { 'Content-Type': 'application/json', 'Content-Length': 1000, Cookie: cookie } });
+    req.on('error', () => {});
+    req.write('{"from":0');
+    return req;
+  };
+  const held = [hold(), hold()];
+  await new Promise((r) => setTimeout(r, 150));
+  const third = await post(`/api/runs/${id}/checkpoint`, { from: 0, tick: 1, entries: [] }, cookie);
+  assert.deepEqual([third.status, third.json], [429, { error: 'há outro envio desta conta em andamento' }]);
+  // outra conta não espera pela primeira
+  const other = await login('fora-da-fila');
+  assert.equal((await post('/api/runs', { mode: 'endless' }, other)).status, 201);
+  for (const req of held) req.destroy();
+  await new Promise((r) => setTimeout(r, 150));
+  const again = await post(`/api/runs/${id}/checkpoint`, { from: 0, tick: 1, entries: [] }, cookie);
+  assert.deepEqual([again.status, again.json], [200, { count: 0 }]);
+});
+
+// O teto do corpo acompanha o tempo desde a emissão: o log que não cabe na
+// partida nem chega a ser lido inteiro.
+test('log gigante numa partida curta é recusado antes de ser lido', async () => {
   const cookie = await login('entulho');
   let size = 0;
   const { run, res } = await playRanked(cookie, 'endless', (seed) => idle({ seed }), {
@@ -329,7 +443,7 @@ test('log gigante numa partida curta é recusado sem guardar o log', async () =>
     },
   });
   assert.ok(size > 1000000);
-  assert.deepEqual(res.json, { status: 'rejected', reason: 'teclas demais para a duração da partida' });
+  assert.deepEqual([res.status, res.json], [413, { error: 'corpo grande demais' }]);
   assert.equal(row(run.id).log, null);
 });
 
@@ -374,6 +488,31 @@ test('ponto de controle: sincronia, intervalo, relógio e formato', async () => 
 });
 
 // ---------- o servidor por dentro ----------
+
+test('conta nova entrando no top 10 vai para revisão; fora do top 10, ou veterana, entra', async () => {
+  const fresh = await login('estreante');
+  const first = await playRanked(fresh, 'endless', (seed) => idle({ seed }));
+  assert.deepEqual([first.res.json.status, first.res.json.position], ['review', null]);
+  assert.ok(JSON.parse(row(first.run.id).flags).soft.includes('conta nova entrando no top 10'));
+  // com dez contas bem à frente, a mesma partida de conta nova não mexe no topo
+  for (let i = 0; i < 10; i++) {
+    await login(`topo${i}`);
+    const { id } = raw.prepare('SELECT id FROM users WHERE handle = ?').get(`topo${i}`);
+    raw.prepare("INSERT INTO runs (id, user_id, mode, seed, issued_at, status, score, submitted_at) VALUES (?, ?, 'endless', 1, ?, 'accepted', ?, ?)").run(randomUUID(), id, Date.now(), 2_000_000 + i, Date.now());
+  }
+  // partidas aceitas sem digitar não envelhecem a conta
+  const idler = await login('estreante-2');
+  const { id: idlerId } = raw.prepare("SELECT id FROM users WHERE handle = 'estreante-2'").get();
+  for (let i = 0; i < 10; i++) raw.prepare(`INSERT INTO runs (id, user_id, mode, seed, issued_at, status, score, submitted_at, flags) VALUES (?, ?, 'antiga', 1, 0, 'accepted', 0, 0, '{"metrics":{"teclas":0}}')`).run(randomUUID(), idlerId);
+  const parked = await playRanked(idler, 'campaign', (seed) => idle({ mode: 'campaign', seed }));
+  assert.equal(parked.res.json.status, 'review');
+  const later = await playRanked(idler, 'endless', (seed) => idle({ seed }));
+  assert.equal(later.res.json.status, 'accepted');
+  assert.ok(later.res.json.position > 10);
+  // e conta com dez partidas aceitas entra direto, mesmo em primeiro
+  const known = await playRanked(await veteran('veterana'), 'campaign', (seed) => idle({ mode: 'campaign', seed }));
+  assert.deepEqual([known.res.json.status, known.res.json.position], ['accepted', 1]);
+});
 
 test('nenhum pedido acima virou erro interno', () => {
   assert.doesNotMatch(server.log.err, /Error|server\/\w+\.js:\d+/, server.log.err);
