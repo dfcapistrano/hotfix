@@ -2,6 +2,7 @@
 
 ## Não versionado, 03/12/2026
 
+- Segunda camada de limites: teto de 512 conexões no servidor e, no Caddy, corpo de até 2 MB e prazo de 15 s para corpo parado
 - [#18](https://github.com/dfcapistrano/hotfix/pull/18) Cookie de sessão sem geração (`gen`) ou sem tipo (`typ`) deixa de valer: quem entrou antes de 03/12/2026 entra de novo uma vez
 
 ## Não versionado, 02/12/2026
