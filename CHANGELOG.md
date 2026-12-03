@@ -2,7 +2,7 @@
 
 ## Não versionado, 03/12/2026
 
-- Cookie de sessão sem geração (`gen`) ou sem tipo (`typ`) deixa de valer: quem entrou antes de 03/12/2026 entra de novo uma vez
+- [#18](https://github.com/dfcapistrano/hotfix/pull/18) Cookie de sessão sem geração (`gen`) ou sem tipo (`typ`) deixa de valer: quem entrou antes de 03/12/2026 entra de novo uma vez
 
 ## Não versionado, 02/12/2026
 
