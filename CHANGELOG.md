@@ -2,7 +2,7 @@
 
 ## Não versionado, 02/12/2026
 
-- Servidor mais resistente a abuso: sair encerra as sessões da conta em todos os aparelhos (`users.session_gen`); o corpo dos pedidos só é lido para partida aberta da própria conta, com teto pelo tempo de jogo, dois por conta e prazo de 30 s; sinais novos de relógio que mandam para revisão (`cpGapMax`, `cpStartMs`, `cpPauseMaxMs`); conta nova que entraria no top 10 passa por revisão; cópia no desafio comparada pela partida refeita (`runs.play_hash`); calibração com janela por conta e contas de 7 dias ou mais; faxina das partidas recusadas sem placar e do relatório do navegador; posição de quem está logado sai de cache; lista de revisão com até 5 por conta
+- [#15](https://github.com/dfcapistrano/hotfix/pull/15) Servidor mais resistente a abuso: sair encerra as sessões da conta em todos os aparelhos (`users.session_gen`); o corpo dos pedidos só é lido para partida aberta da própria conta, com teto pelo tempo de jogo, dois por conta e prazo de 30 s; sinais novos de relógio que mandam para revisão (`cpGapMax`, `cpStartMs`, `cpPauseMaxMs`); conta nova que entraria no top 10 passa por revisão; cópia no desafio comparada pela partida refeita (`runs.play_hash`); calibração com janela por conta e contas de 7 dias ou mais; faxina das partidas recusadas sem placar e do relatório do navegador; posição de quem está logado sai de cache; lista de revisão com até 5 por conta
 
 ## Não versionado, 30/11/2026
 
