@@ -74,6 +74,14 @@ sql.exec(`
   CREATE INDEX IF NOT EXISTS runs_twin ON runs (day, log_hash);
   CREATE INDEX IF NOT EXISTS runs_play ON runs (day, play_hash);
   CREATE INDEX IF NOT EXISTS runs_submitted ON runs (submitted_at);
+  -- Ranking com 10⁶ partidas. runs_best acha a melhor partida de uma conta
+  -- sem ler as outras (subconsulta de top, bests, standing, players); sem ele,
+  -- poucas contas com muitas partidas no topo travavam o servidor por
+  -- segundos. runs_board entrega as partidas já na ordem do ranking, e top
+  -- para ao achar o último jogador; sem ele, e sem ANALYZE no banco, o
+  -- planejador lia o ranking inteiro por runs_best e ordenava tudo.
+  CREATE INDEX IF NOT EXISTS runs_best ON runs (mode, day, status, user_id, score DESC, submitted_at);
+  CREATE INDEX IF NOT EXISTS runs_board ON runs (mode, day, status, score DESC, submitted_at);
 `);
 
 // Partida sem placar: emitida e nunca enviada, ou recusada antes de ser
@@ -115,12 +123,13 @@ const q = {
   // Melhor partida aceita de cada jogador. O dia é NULL fora do desafio, e
   // "day IS ?" compara certo nos dois casos. Modo e dia entram duas vezes na
   // lista de valores: parâmetro numerado repetido (?1 ... ?1) dá "column
-  // index out of range" no node:sqlite do Node 22.13.
+  // index out of range" no node:sqlite do Node 22.13. A subconsulta compara
+  // rowid, e não id, para sair inteira do índice runs_best sem ler a tabela.
   top: sql.prepare(`
     SELECT u.handle, u.name, r.score, r.wpm, r.accuracy, r.stage, r.won
     FROM runs r JOIN users u ON u.id = r.user_id
-    WHERE r.mode = ? AND r.day IS ? AND r.status = 'accepted' AND r.id = (
-      SELECT b.id FROM runs b WHERE b.user_id = r.user_id AND b.mode = ? AND b.day IS ? AND b.status = 'accepted'
+    WHERE r.mode = ? AND r.day IS ? AND r.status = 'accepted' AND r.rowid = (
+      SELECT b.rowid FROM runs b WHERE b.user_id = r.user_id AND b.mode = ? AND b.day IS ? AND b.status = 'accepted'
       ORDER BY b.score DESC, b.submitted_at ASC LIMIT 1)
     ORDER BY r.score DESC, r.submitted_at ASC LIMIT ?`),
   best: sql.prepare("SELECT MAX(score) AS score FROM runs WHERE user_id = ? AND mode = ? AND day IS ? AND status = 'accepted'"),
