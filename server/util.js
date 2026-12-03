@@ -42,10 +42,7 @@ export function unsign(typ, token) {
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString());
     if (!payload || typeof payload !== 'object') return null;
-    // Sessão aberta antes de existir `typ` vale até expirar (no máximo 30
-    // dias depois desta mudança); a partir daí este desvio pode sair.
-    const legacy = typ === 'session' && payload.typ === undefined;
-    return (payload.typ === typ || legacy) && payload.exp > Date.now() ? payload : null;
+    return payload.typ === typ && payload.exp > Date.now() ? payload : null;
   } catch {
     return null;
   }

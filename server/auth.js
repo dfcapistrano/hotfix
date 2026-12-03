@@ -23,13 +23,14 @@ export const loginMode = CLIENT_ID && CLIENT_SECRET ? 'github' : !PROD && proces
 // O cookie é assinado e não fica guardado no servidor; o que o servidor
 // guarda é a geração das sessões de cada conta (users.session_gen). Cookie de
 // geração antiga não vale mais: é assim que sair encerra as sessões de verdade,
-// e não só apaga o cookie deste navegador. Cookie de antes de existir a
-// geração conta como a geração 0 e cai no primeiro "Sair" da conta.
+// e não só apaga o cookie deste navegador. Cookie sem geração (de antes dela
+// existir) é recusado: aceitá-lo como geração 0 deixaria um cookie antigo
+// vazado valendo até o dono sair, e o preço é entrar de novo uma vez.
 export function currentUser(req) {
   const session = unsign('session', cookies(req).hotfix_session);
-  if (!Number.isInteger(session?.uid)) return null;
+  if (!Number.isInteger(session?.uid) || !Number.isInteger(session.gen)) return null;
   const user = db.userById(session.uid);
-  return user && (session.gen ?? 0) === user.session_gen ? user : null;
+  return user && session.gen === user.session_gen ? user : null;
 }
 
 function openSession(res, user) {

@@ -212,14 +212,16 @@ test('sair encerra as sessões da conta, não só o cookie deste navegador', asy
   assert.equal((await get('/api/me', { cookie: again })).json.user.handle, 'bia');
 });
 
-test('cookie de antes da geração de sessão vale até o primeiro sair', async () => {
-  const fresh = await login('caio');
+test('cookie sem geração ou sem tipo não vale mais', async () => {
+  await login('caio');
   const uid = raw.prepare("SELECT id FROM users WHERE x_id = 'dev:caio'").get().id;
-  // assinado como o servidor assinava antes: sem gen
-  const legacy = `hotfix_session=${sign({ uid, typ: 'session', exp: Date.now() + 60000 })}`;
-  assert.equal((await get('/api/me', { cookie: legacy })).json.user.handle, 'caio');
-  await post('/api/auth/logout', {}, fresh);
-  assert.equal((await get('/api/me', { cookie: legacy })).json.user, null);
+  const exp = Date.now() + 60000;
+  // assinados como o servidor assinava antes: sem gen, e antes disso sem typ
+  for (const payload of [{ uid, typ: 'session', exp }, { uid, exp }, { uid, gen: 0, exp }, { uid, typ: 'session', gen: '0', exp }]) {
+    assert.equal((await get('/api/me', { cookie: `hotfix_session=${sign(payload)}` })).json.user, null, JSON.stringify(payload));
+  }
+  // o mesmo conteúdo com gen e typ certos ainda vale: o que recusa é a falta deles
+  assert.equal((await get('/api/me', { cookie: `hotfix_session=${sign({ uid, typ: 'session', gen: 0, exp })}` })).json.user.handle, 'caio');
 });
 
 test('login de teste, sessão e saída', async () => {
