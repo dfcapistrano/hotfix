@@ -50,9 +50,9 @@ test('um cookie não vale no lugar de outro', () => {
   assert.ok(unsign('oauth', sign('oauth', { state: 'x' }, 60)));
 });
 
-test('sessão de antes do campo typ ainda vale; OAuth sem typ não', () => {
+test('valor sem o campo typ não vale para nada', () => {
   const legacy = forge({ uid: 7, exp: later() });
-  assert.equal(unsign('session', legacy).uid, 7);
+  assert.equal(unsign('session', legacy), null);
   assert.equal(unsign('oauth', legacy), null);
 });
 
