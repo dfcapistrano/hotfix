@@ -87,7 +87,22 @@ async function route(req, res) {
   throw new HttpError(404, 'não encontrado');
 }
 
+// Pedido respondido antes de o corpo chegar inteiro (sem login, partida que
+// não existe, corpo grande demais): o Node continuaria lendo e descartando o
+// resto, e a conexão ficava presa até o prazo de 30 s. Mandando corpos devagar
+// sem login, um só cliente segurava assim todas as vagas de maxConnections.
+// Agora a conexão fecha logo depois da resposta. A folga deixa o Caddy ler a
+// resposta antes do fechamento, que sem ela pode chegar como erro de conexão.
+const UNREAD_BODY_GRACE_MS = 1000;
+function dropUnreadBody(req) {
+  if (req.complete) return;
+  setTimeout(() => {
+    if (!req.complete) req.socket.destroy();
+  }, UNREAD_BODY_GRACE_MS).unref();
+}
+
 const server = createServer((req, res) => {
+  res.on('finish', () => dropUnreadBody(req));
   route(req, res).catch((err) => {
     if (!(err instanceof HttpError)) console.error(err);
     if (res.headersSent) return res.end();
@@ -103,7 +118,8 @@ server.requestTimeout = 30_000;
 // Teto de conexões abertas ao mesmo tempo: segunda camada para os limites por
 // conta, contra muitas contas segurando corpos parados juntas. O Caddy fala
 // com o Node por um punhado de conexões reaproveitadas; 512 só é atingido
-// sob abuso.
+// sob abuso. Uma conta segura no máximo 2 (readBody em runs.js), e quem não
+// tem login, nenhuma depois da resposta (dropUnreadBody acima).
 server.maxConnections = 512;
 server.listen(PORT, () => {
   console.log(`Hotfix em ${PUBLIC_URL} (login: ${loginMode})`);

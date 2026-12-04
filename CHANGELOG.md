@@ -1,5 +1,9 @@
 # Changelog
 
+## Não versionado, 04/12/2026
+
+- [#20](https://github.com/dfcapistrano/hotfix/pull/20) Pedido respondido antes de o corpo chegar inteiro fecha a conexão 1 s depois da resposta, em vez de segurá-la até o prazo de 30 s; a emissão de partida conta no limite de dois corpos por conta
+
 ## Não versionado, 03/12/2026
 
 - [#19](https://github.com/dfcapistrano/hotfix/pull/19) Ranking com 10⁶ partidas: índices `runs_best` e `runs_board` levam `top`, `bests` e `standing` de segundos (ou minutos, com poucas contas no topo) para menos de 30 ms
