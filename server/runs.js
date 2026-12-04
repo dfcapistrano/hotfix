@@ -144,7 +144,9 @@ function submitLimit(run, now) {
 
 export async function issueRun(req, res) {
   const user = requireUser(req);
-  const { mode } = await readJson(req, 1000);
+  // Pelo readBody, como os outros envios: com readJson direto, uma conta
+  // segurava quantas conexões quisesse mandando este corpo devagar.
+  const { mode } = await readBody(req, user, 1000);
   if (!MODES.includes(mode)) throw new HttpError(400, 'modo inválido');
   const now = Date.now();
   if (now - db.lastIssuedAt(user.id) < 1500) throw new HttpError(429, 'espere um instante antes de começar outra partida');

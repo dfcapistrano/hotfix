@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -447,6 +447,61 @@ test('cada conta lê no máximo dois corpos ao mesmo tempo', async () => {
   await new Promise((r) => setTimeout(r, 150));
   const again = await post(`/api/runs/${id}/checkpoint`, { from: 0, tick: 1, entries: [] }, cookie);
   assert.deepEqual([again.status, again.json], [200, { count: 0 }]);
+});
+
+test('emitir partida também entra no limite de dois corpos por conta', async () => {
+  const cookie = await login('fila-emissao');
+  const hold = () => {
+    const req = request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/runs', headers: { 'Content-Type': 'application/json', 'Content-Length': 500, Cookie: cookie } });
+    req.on('error', () => {});
+    req.write('{"mode"');
+    return req;
+  };
+  const held = [hold(), hold()];
+  await new Promise((r) => setTimeout(r, 150));
+  const third = await post('/api/runs', { mode: 'endless' }, cookie);
+  assert.deepEqual([third.status, third.json], [429, { error: 'há outro envio desta conta em andamento' }]);
+  for (const req of held) req.destroy();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await post('/api/runs', { mode: 'endless' }, cookie)).status, 201);
+});
+
+// Sem isto o Node lia e descartava o resto do corpo até o prazo de 30 s, com
+// a conexão ocupando uma das vagas de maxConnections o tempo todo.
+test('pedido respondido antes de o corpo chegar não segura a conexão', async () => {
+  const socket = connect(server.port, '127.0.0.1');
+  socket.on('error', () => {});
+  let reply = '';
+  socket.on('data', (d) => (reply += d));
+  const closed = new Promise((resolve) => socket.on('close', resolve));
+  socket.write(`POST /api/runs/${randomUUID()} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{`);
+  // o cliente continua mandando o corpo devagar, como quem quer segurar a vaga
+  const drip = setInterval(() => socket.writable && socket.write(' '), 200);
+  const started = Date.now();
+  const timeout = new Promise((resolve) => setTimeout(() => resolve('aberta'), 5000));
+  const outcome = await Promise.race([closed.then(() => 'fechada'), timeout]);
+  clearInterval(drip);
+  socket.destroy();
+  assert.equal(outcome, 'fechada');
+  assert.ok(Date.now() - started < 3000);
+  assert.match(reply, /^HTTP\/1\.1 401 /);
+});
+
+// Pedido com corpo inteiro e conexão reaproveitada continua funcionando.
+test('corpo lido inteiro mantém a conexão para o próximo pedido', async () => {
+  const cookie = await login('mesma-conexao');
+  const socket = connect(server.port, '127.0.0.1');
+  socket.on('error', () => {});
+  let reply = '';
+  socket.on('data', (d) => (reply += d));
+  const body = JSON.stringify({ mode: 'endless' });
+  socket.write(`POST /api/runs HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: ${cookie}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+  await new Promise((r) => setTimeout(r, 1500));
+  socket.write('GET /api/me HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+  await new Promise((r) => setTimeout(r, 300));
+  socket.destroy();
+  assert.match(reply, /^HTTP\/1\.1 201 /);
+  assert.match(reply, /HTTP\/1\.1 200 /);
 });
 
 // O teto do corpo acompanha o tempo desde a emissão: o log que não cabe na
